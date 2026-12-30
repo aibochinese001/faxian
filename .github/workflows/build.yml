@@ -1,0 +1,59 @@
+name: build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build.yml', 'src/**', 'src-tauri/**', 'Cargo.toml', 'index.html']
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            targets: wasm32-unknown-unknown
+            args: --bundles nsis
+          - os: macos-latest
+            targets: wasm32-unknown-unknown,aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: cargo-bins/cargo-binstall@main
+      - run: cargo binstall -y trunk tauri-cli@^2
+      - run: cargo tauri icon icon.svg
+      - run: cargo tauri build ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: faxian-${{ runner.os }}
+          path: |
+            target/**/bundle/nsis/*.exe
+            target/**/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-linux-android
+      - uses: cargo-bins/cargo-binstall@main
+      - run: cargo binstall -y trunk tauri-cli@^2
+      - run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - run: cargo tauri android init
+      - run: cargo tauri icon icon.svg
+      - run: cargo tauri android build --debug --apk --target aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: faxian-android
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

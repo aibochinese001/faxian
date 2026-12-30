@@ -1,5 +1,5 @@
 use gloo_storage::{LocalStorage, Storage};
-use leptos::{event_target_value, prelude::*};
+use leptos::prelude::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 const API: &str = "https://faxian.yunzhi.dev/api";
@@ -216,8 +216,7 @@ fn search_view(open: RwSignal<Option<Repo>>) -> impl IntoView {
                 class="sinput"
                 type="search"
                 placeholder="搜索开源项目"
-                prop:value={query}
-                on:input=move |e| query.set(event_target_value(&e))
+                bind:value={query}
             />
             <button class="sgo" type="submit">"搜索"</button>
         </form>

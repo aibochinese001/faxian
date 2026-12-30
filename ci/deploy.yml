@@ -1,0 +1,26 @@
+name: deploy
+on: workflow_dispatch
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_TOKEN_VALUE: ${{ secrets.GH_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 创建或查找数据库
+        run: |
+          npx -y wrangler@4 d1 create faxian || true
+          ID=$(npx -y wrangler@4 d1 list --json | jq -r '.[] | select(.name=="faxian") | .uuid')
+          test -n "$ID"
+          sed -i "s/__D1_ID__/$ID/" wrangler.toml
+      - run: cp icon.svg site/
+      - run: npx -y wrangler@4 deploy
+      - name: 写入 GitHub 令牌
+        if: env.GH_TOKEN_VALUE != ''
+        run: echo "$GH_TOKEN_VALUE" | npx -y wrangler@4 secret put GH_TOKEN

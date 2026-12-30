@@ -12,7 +12,7 @@ crons = ["0 * * * *"]
 [ai]
 binding = "AI"
 
+# 不写 database_id：首次部署时由 Wrangler 自动创建 D1 数据库
 [[d1_databases]]
 binding = "DB"
 database_name = "faxian"
-database_id = "__D1_ID__"

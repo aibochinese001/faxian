@@ -3,7 +3,9 @@ use leptos::prelude::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 const API: &str = "https://faxian.yunzhi.dev/api";
-const TABS: [(&str, &str); 5] = [("pick", "精选"), ("up", "飙升"), ("hot", "热门"), ("new", "最新"), ("fav", "收藏")];
+const TABS: [(&str, &str, &str); 4] = [("home", "发现", "◎"), ("pick", "精选", "✦"), ("search", "搜索", "⌕"), ("fav", "收藏", "♡")];
+const SORTS: [(&str, &str); 3] = [("up", "飙升"), ("hot", "热门"), ("new", "最新")];
+const CATS: [(&str, &str); 14] = [("", "全部"), ("ai", "AI"), ("web", "Web"), ("dev", "开发工具"), ("mobile", "移动"), ("data", "数据库"), ("sec", "安全"), ("ops", "自托管"), ("edu", "教育"), ("game", "游戏"), ("shop", "电商"), ("fin", "金融"), ("health", "医疗"), ("design", "设计")];
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Repo {
@@ -79,8 +81,8 @@ fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>) -> 
         })
     };
     view! {
-        <div style="position:fixed;inset:0;overflow:auto;background:#f5f6fa;padding:calc(env(safe-area-inset-top) + 12px) 16px 32px">
-            <button on:click=move |_| open.set(None)>"返回"</button>" "
+        <div id="detail">
+            <button id="back" on:click=move |_| open.set(None)>"‹ 返回"</button>" "
             <button on:click=toggle>{move || if saved() { "取消收藏" } else { "收藏" }}</button>
             <h2>{repo.full_name.clone()}</h2>
             <p>{repo.description.clone()}</p>
@@ -99,56 +101,155 @@ fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>) -> 
     }
 }
 
+#[derive(Clone, Copy)]
+struct Feed {
+    tab: RwSignal<&'static str>,
+    sort: RwSignal<&'static str>,
+    cat: RwSignal<&'static str>,
+    query: RwSignal<String>,
+    items: RwSignal<Vec<Repo>>,
+    page: RwSignal<u32>,
+    loading: RwSignal<bool>,
+    done: RwSignal<bool>,
+    error: RwSignal<Option<String>>,
+    round: RwSignal<u32>,
+}
+
+impl Feed {
+    // 切换栏目、分类或刷新时从第一页开始
+    fn reset(self) {
+        self.round.update_untracked(|r| *r += 1);
+        self.items.set(Vec::new());
+        self.page.set(0);
+        self.loading.set(false);
+        self.done.set(false);
+        self.error.set(None);
+        self.more();
+    }
+
+    fn more(self) {
+        if self.loading.get_untracked() || self.done.get_untracked() {
+            return;
+        }
+        let tab = self.tab.get_untracked();
+        let query = self.query.get_untracked();
+        let page = self.page.get_untracked() + 1;
+        let url = match tab {
+            "home" => format!("{API}/feed?tab={}&cat={}&page={page}", self.sort.get_untracked(), self.cat.get_untracked()),
+            "pick" => format!("{API}/feed?tab=pick"),
+            "search" if !query.is_empty() => format!("{API}/search?q={}", encode(&query)),
+            _ => return,
+        };
+        let round = self.round.get_untracked();
+        self.loading.set(true);
+        self.error.set(None);
+        leptos::task::spawn_local(async move {
+            let result = get::<Vec<Repo>>(url).await;
+            // 期间切换过栏目，丢弃旧结果
+            if self.round.get_untracked() != round {
+                return;
+            }
+            self.loading.set(false);
+            match result {
+                Ok(list) => {
+                    if list.is_empty() || tab != "home" {
+                        self.done.set(true);
+                    }
+                    self.page.set(page);
+                    self.items.update(|all| {
+                        for r in list {
+                            if !all.iter().any(|x| x.full_name == r.full_name) {
+                                all.push(r);
+                            }
+                        }
+                    });
+                }
+                Err(e) => self.error.set(Some(e)),
+            }
+        });
+    }
+}
+
 #[component]
 fn App() -> impl IntoView {
-    let tab = RwSignal::new("pick");
+    let f = Feed {
+        tab: RwSignal::new("home"),
+        sort: RwSignal::new("up"),
+        cat: RwSignal::new(""),
+        query: RwSignal::new(String::new()),
+        items: RwSignal::new(Vec::new()),
+        page: RwSignal::new(0),
+        loading: RwSignal::new(false),
+        done: RwSignal::new(false),
+        error: RwSignal::new(None),
+        round: RwSignal::new(0),
+    };
     let input = RwSignal::new(String::new());
-    let query = RwSignal::new(String::new());
-    let feed = LocalResource::new(move || {
-        let q = query.get();
-        let url = if q.is_empty() {
-            format!("{API}/feed?tab={}", tab.get())
-        } else {
-            format!("{API}/search?q={}", encode(&q))
-        };
-        get::<Vec<Repo>>(url)
-    });
     let favs = RwSignal::new(LocalStorage::get::<Vec<Repo>>("fav").unwrap_or_default());
     let open = RwSignal::new(None::<Repo>);
+    f.reset();
     view! {
         <header>
-            "发现"
-            <button on:click=move |_| feed.refetch()>"刷新"</button>
+            <span>"发现"</span>
+            <button on:click=move |_| f.reset()>"刷新"</button>
         </header>
-        <form on:submit=move |e| {
-            e.prevent_default();
-            query.set(input.get().trim().to_string());
-        }>
-            <input type="search" placeholder="搜索开源项目" prop:value=move || input.get()
-                on:input=move |e| input.set(event_target_value(&e)) />
-            <button type="submit">"搜索"</button>
-        </form>
-        <nav>
-            {TABS.into_iter().map(|(key, label)| view! {
-                <button
-                    class:on=move || query.with(|q| q.is_empty()) && tab.get() == key
-                    on:click=move |_| {
-                        input.set(String::new());
-                        query.set(String::new());
-                        tab.set(key);
-                    }>{label}</button>
-            }).collect_view()}
-        </nav>
-        {move || if tab.get() == "fav" && query.with(|q| q.is_empty()) {
-            view! { <main>{cards(favs.get(), open)}</main> }.into_any()
-        } else {
-            match feed.get() {
-                None => view! { <p>"加载中…"</p> }.into_any(),
-                Some(Err(e)) => view! { <p>{format!("加载失败：{e}。请稍后点“刷新”。")}</p> }.into_any(),
-                Some(Ok(list)) if list.is_empty() => view! { <p>"这里还没有内容"</p> }.into_any(),
-                Some(Ok(list)) => view! { <main>{cards(list, open)}</main> }.into_any(),
+        {move || (f.tab.get() == "home").then(|| view! {
+            <div class="row seg">
+                {SORTS.into_iter().map(|(key, label)| view! {
+                    <button class:on=move || f.sort.get() == key on:click=move |_| { f.sort.set(key); f.reset(); }>{label}</button>
+                }).collect_view()}
+            </div>
+            <div class="row">
+                {CATS.into_iter().map(|(key, label)| view! {
+                    <button class:on=move || f.cat.get() == key on:click=move |_| { f.cat.set(key); f.reset(); }>{label}</button>
+                }).collect_view()}
+            </div>
+        })}
+        {move || (f.tab.get() == "search").then(|| view! {
+            <form on:submit=move |e| {
+                e.prevent_default();
+                f.query.set(input.get().trim().to_string());
+                f.reset();
+            }>
+                <input type="search" placeholder="搜索开源项目" prop:value=move || input.get()
+                    on:input=move |e| input.set(event_target_value(&e)) />
+                <button type="submit">"搜索"</button>
+            </form>
+        })}
+        <main>
+            {move || {
+                let list = if f.tab.get() == "fav" { favs.get() } else { f.items.get() };
+                cards(list, open)
+            }}
+        </main>
+        {move || {
+            let tab = f.tab.get();
+            if tab == "fav" {
+                favs.with(|l| l.is_empty()).then(|| view! { <p class="tip">"还没有收藏"</p> }).into_any()
+            } else if f.loading.get() {
+                view! { <p class="tip">"加载中…"</p> }.into_any()
+            } else if let Some(e) = f.error.get() {
+                view! { <p class="tip">{format!("加载失败：{e}")}</p> <p class="tip"><button on:click=move |_| f.more()>"重试"</button></p> }.into_any()
+            } else if tab == "search" && f.query.with(|q| q.is_empty()) {
+                view! { <p class="tip">"输入关键词搜索 GitHub 项目"</p> }.into_any()
+            } else if f.items.with(|l| l.is_empty()) {
+                view! { <p class="tip">"这里还没有内容"</p> }.into_any()
+            } else if f.done.get() {
+                view! { <p class="tip">"到底了"</p> }.into_any()
+            } else {
+                view! { <p class="tip"><button id="more" on:click=move |_| f.more()>"加载更多"</button></p> }.into_any()
             }
         }}
+        <footer>
+            {TABS.into_iter().map(|(key, label, icon)| view! {
+                <button class:on=move || f.tab.get() == key on:click=move |_| {
+                    if f.tab.get_untracked() != key {
+                        f.tab.set(key);
+                        f.reset();
+                    }
+                }><i>{icon}</i>{label}</button>
+            }).collect_view()}
+        </footer>
         {move || open.get().map(|repo| view! { <Page repo open favs /> })}
     }
 }

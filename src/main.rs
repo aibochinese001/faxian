@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 const API: &str = "https://faxian.yunzhi.dev/api";
-const TABS: [(&str, &str, &str); 4] = [("home", "发现", "◎"), ("pick", "精选", "✦"), ("search", "搜索", "⌕"), ("fav", "收藏", "♡")];
+const TABS: [(&str, &str, &str); 5] = [("home", "发现", "◎"), ("pick", "精选", "✦"), ("search", "搜索", "⌕"), ("fav", "收藏", "♡"), ("me", "我的", "◉")];
 const SORTS: [(&str, &str); 3] = [("up", "飙升"), ("hot", "热门"), ("new", "最新")];
 const CATS: [(&str, &str); 14] = [("", "全部"), ("ai", "AI"), ("web", "Web"), ("dev", "开发工具"), ("mobile", "移动"), ("data", "数据库"), ("sec", "安全"), ("ops", "自托管"), ("edu", "教育"), ("game", "游戏"), ("shop", "电商"), ("fin", "金融"), ("health", "医疗"), ("design", "设计")];
 
@@ -11,10 +11,15 @@ const CATS: [(&str, &str); 14] = [("", "全部"), ("ai", "AI"), ("web", "Web"), 
 struct Repo {
     full_name: String,
     html_url: String,
+    #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
     language: Option<String>,
+    #[serde(default)]
     stars: u32,
+    #[serde(default)]
     delta: Option<i32>,
+    #[serde(default)]
     zh: Option<String>,
 }
 
@@ -38,6 +43,138 @@ async fn get<T: DeserializeOwned>(url: String) -> Result<T, String> {
         return Err(format!("服务器返回 {}", res.status()));
     }
     res.json::<T>().await.map_err(|e| e.to_string())
+}
+
+// ---------- 账号 ----------
+#[derive(Clone, Copy)]
+struct Auth {
+    token: RwSignal<Option<String>>,
+    email: RwSignal<Option<String>>,
+}
+
+#[derive(Deserialize)]
+struct AuthResp {
+    token: String,
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct ApiError {
+    error: String,
+}
+
+#[derive(Serialize)]
+struct EmailPassword {
+    email: String,
+    password: String,
+}
+
+#[derive(Serialize)]
+struct EmailOnly {
+    email: String,
+}
+
+#[derive(Serialize)]
+struct EmailCode {
+    email: String,
+    code: String,
+}
+
+#[derive(Serialize)]
+struct Purpose {
+    purpose: &'static str,
+}
+
+#[derive(Serialize)]
+struct ChangePassword {
+    next: String,
+    code: String,
+}
+
+#[derive(Serialize)]
+struct FavItems {
+    items: Vec<Repo>,
+}
+
+// 错误带状态码：启动同步时要区分 401（登录失效）和普通网络失败
+type ApiResult<T> = Result<T, (u16, String)>;
+
+async fn parse<T: DeserializeOwned>(res: gloo_net::http::Response) -> ApiResult<T> {
+    if res.ok() {
+        res.json::<T>().await.map_err(|e| (0, e.to_string()))
+    } else {
+        let status = res.status();
+        match res.json::<ApiError>().await {
+            Ok(e) => Err((status, e.error)),
+            Err(_) => Err((status, format!("服务器返回 {status}"))),
+        }
+    }
+}
+
+async fn post<T: DeserializeOwned, B: Serialize>(path: &str, token: Option<&str>, body: &B) -> ApiResult<T> {
+    let mut req = gloo_net::http::Request::post(&format!("{API}{path}"));
+    if let Some(t) = token {
+        req = req.header("authorization", &format!("Bearer {t}"));
+    }
+    let res = req.json(body).map_err(|e| (0, e.to_string()))?
+        .send().await.map_err(|e| (0, e.to_string()))?;
+    parse(res).await
+}
+
+async fn post_empty<T: DeserializeOwned>(path: &str, token: &str) -> ApiResult<T> {
+    let res = gloo_net::http::Request::post(&format!("{API}{path}"))
+        .header("authorization", &format!("Bearer {token}"))
+        .send().await.map_err(|e| (0, e.to_string()))?;
+    parse(res).await
+}
+
+async fn delete_req(path: &str, token: &str) -> ApiResult<serde::de::IgnoredAny> {
+    let res = gloo_net::http::Request::delete(&format!("{API}{path}"))
+        .header("authorization", &format!("Bearer {token}"))
+        .send().await.map_err(|e| (0, e.to_string()))?;
+    parse(res).await
+}
+
+// 把本地收藏推上云端合并，返回的完整列表替换本地（登录后、启动时共用）
+async fn sync_favorites(token: &str, favs: RwSignal<Vec<Repo>>) -> ApiResult<()> {
+    let items = favs.get_untracked();
+    let list = post::<Vec<Repo>, _>("/favorites", Some(token), &FavItems { items }).await?;
+    let _ = LocalStorage::set("fav", &list);
+    favs.set(list);
+    Ok(())
+}
+
+fn clear_auth(auth: Auth) {
+    auth.token.set(None);
+    auth.email.set(None);
+    LocalStorage::delete("auth_token");
+    LocalStorage::delete("auth_email");
+}
+
+// 60 秒倒计时；用代次号作废旧定时器，避免重复点击叠加加速
+fn start_countdown(countdown: RwSignal<u32>, generation: RwSignal<u32>) {
+    let gen = generation.get_untracked() + 1;
+    generation.set(gen);
+    countdown.set(60);
+    let handle = leptos::leptos_dom::helpers::set_interval_with_handle(
+        move || {
+            if generation.get_untracked() == gen && countdown.get_untracked() > 0 {
+                countdown.update(|n| *n -= 1);
+            }
+        },
+        std::time::Duration::from_secs(1),
+    );
+    std::mem::forget(handle);
+}
+
+fn valid_email(email: &str) -> bool {
+    let mut parts = email.split('@');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(user), Some(domain), None) => {
+            !user.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
+        }
+        _ => false,
+    }
 }
 
 fn encode(s: &str) -> String {
@@ -65,21 +202,32 @@ fn cards(list: Vec<Repo>, open: RwSignal<Option<Repo>>) -> impl IntoView {
 }
 
 #[component]
-fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>) -> impl IntoView {
+fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, auth: Auth) -> impl IntoView {
     let url = format!("{API}/detail?repo={}", encode(&repo.full_name));
     let detail = LocalResource::new(move || get::<Detail>(url.clone()));
     let name = repo.full_name.clone();
     let saved = move || favs.with(|f| f.iter().any(|x| x.full_name == name));
     let item = repo.clone();
     let toggle = move |_| {
+        let adding = !favs.with_untracked(|f| f.iter().any(|x| x.full_name == item.full_name));
         favs.update(|f| {
-            let before = f.len();
             f.retain(|x| x.full_name != item.full_name);
-            if f.len() == before {
+            if adding {
                 f.insert(0, item.clone());
             }
             let _ = LocalStorage::set("fav", &*f);
-        })
+        });
+        // 已登录则同步云端；失败不阻塞本地收藏，下次登录/启动合并时补上
+        if let Some(token) = auth.token.get_untracked() {
+            let item = item.clone();
+            leptos::task::spawn_local(async move {
+                if adding {
+                    let _ = post::<Vec<Repo>, _>("/favorites", Some(&token), &item).await;
+                } else {
+                    let _ = delete_req(&format!("/favorites?name={}", encode(&item.full_name)), &token).await;
+                }
+            });
+        }
     };
     view! {
         <div id="detail">
@@ -172,6 +320,256 @@ impl Feed {
     }
 }
 
+// ---------- 我的（账号页） ----------
+type Msg = RwSignal<Option<(bool, String)>>; // (是否错误, 文案)
+
+fn apply_login(auth: Auth, favs: RwSignal<Vec<Repo>>, msg: Msg, resp: AuthResp) {
+    let _ = LocalStorage::set("auth_token", &resp.token);
+    let _ = LocalStorage::set("auth_email", &resp.email);
+    auth.token.set(Some(resp.token.clone()));
+    auth.email.set(Some(resp.email));
+    msg.set(Some((false, "登录成功，正在同步收藏…".into())));
+    leptos::task::spawn_local(async move {
+        match sync_favorites(&resp.token, favs).await {
+            Ok(()) => msg.set(Some((false, "收藏已同步".into()))),
+            Err((_, e)) => msg.set(Some((true, format!("登录成功，但收藏同步失败：{e}")))),
+        }
+    });
+}
+
+fn submit_credentials(mode: &'static str, email: String, password: String, code: String,
+                      auth: Auth, favs: RwSignal<Vec<Repo>>, msg: Msg, busy: RwSignal<bool>) {
+    if busy.get_untracked() {
+        return;
+    }
+    let email = email.trim().to_lowercase();
+    if !valid_email(&email) {
+        msg.set(Some((true, "请输入正确的邮箱地址".into())));
+        return;
+    }
+    if mode == "register" && password.chars().count() < 8 {
+        msg.set(Some((true, "密码至少 8 位".into())));
+        return;
+    }
+    if mode == "login" && password.is_empty() {
+        msg.set(Some((true, "请输入密码".into())));
+        return;
+    }
+    if mode == "code" && code.trim().is_empty() {
+        msg.set(Some((true, "请输入邮箱验证码".into())));
+        return;
+    }
+    busy.set(true);
+    msg.set(None);
+    leptos::task::spawn_local(async move {
+        let result = match mode {
+            "register" => post::<AuthResp, _>("/auth/register", None, &EmailPassword { email, password }).await,
+            "code" => post::<AuthResp, _>("/auth/login-code", None, &EmailCode { email, code: code.trim().to_string() }).await,
+            _ => post::<AuthResp, _>("/auth/login", None, &EmailPassword { email, password }).await,
+        };
+        busy.set(false);
+        match result {
+            Ok(resp) => apply_login(auth, favs, msg, resp),
+            Err((_, e)) => msg.set(Some((true, e))),
+        }
+    });
+}
+
+// change=false 发登录验证码；change=true 发改密码验证码（带会话，邮箱由后端取账号邮箱）
+fn send_code(email: String, token: Option<String>, change: bool,
+             msg: Msg, busy: RwSignal<bool>, countdown: RwSignal<u32>, generation: RwSignal<u32>) {
+    if busy.get_untracked() || countdown.get_untracked() > 0 {
+        return;
+    }
+    let email = email.trim().to_lowercase();
+    if !change && !valid_email(&email) {
+        msg.set(Some((true, "请先输入正确的邮箱地址".into())));
+        return;
+    }
+    busy.set(true);
+    leptos::task::spawn_local(async move {
+        let result = if change {
+            match token {
+                Some(t) => post::<serde::de::IgnoredAny, _>("/auth/code", Some(&t), &Purpose { purpose: "change" }).await,
+                None => Err((401, "请先登录".into())),
+            }
+        } else {
+            post::<serde::de::IgnoredAny, _>("/auth/code", None, &EmailOnly { email }).await
+        };
+        busy.set(false);
+        match result {
+            Ok(_) => {
+                start_countdown(countdown, generation);
+                msg.set(Some((false, "验证码已发送，请查收邮箱（10 分钟内有效）".into())));
+            }
+            Err((_, e)) => msg.set(Some((true, e))),
+        }
+    });
+}
+
+fn submit_change_password(token: String, next: String, code: String, msg: Msg, busy: RwSignal<bool>,
+                          new_password: RwSignal<String>, change_code: RwSignal<String>) {
+    if busy.get_untracked() {
+        return;
+    }
+    if next.chars().count() < 8 {
+        msg.set(Some((true, "新密码至少 8 位".into())));
+        return;
+    }
+    if code.trim().is_empty() {
+        msg.set(Some((true, "请输入邮箱验证码".into())));
+        return;
+    }
+    busy.set(true);
+    leptos::task::spawn_local(async move {
+        let result = post::<serde::de::IgnoredAny, _>(
+            "/auth/password", Some(&token), &ChangePassword { next, code: code.trim().to_string() }).await;
+        busy.set(false);
+        match result {
+            Ok(_) => {
+                new_password.set(String::new());
+                change_code.set(String::new());
+                msg.set(Some((false, "密码已修改".into())));
+            }
+            Err((_, e)) => msg.set(Some((true, e))),
+        }
+    });
+}
+
+#[component]
+fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>) -> impl IntoView {
+    let mode = RwSignal::new("login"); // login | register | code
+    let email = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let code = RwSignal::new(String::new());
+    let new_password = RwSignal::new(String::new());
+    let change_code = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let msg: Msg = RwSignal::new(None);
+    let countdown = RwSignal::new(0u32);
+    let generation = RwSignal::new(0u32);
+    let change_countdown = RwSignal::new(0u32);
+    let change_generation = RwSignal::new(0u32);
+
+    view! {
+        <div class="account">
+            {move || msg.get().map(|(err, text)| view! {
+                <p class="msg" class:err=err class:ok=!err>{text}</p>
+            })}
+            {move || if auth.token.get().is_some() {
+                view! {
+                    <div class="profile">
+                        <div class="avatar">{move || auth.email.get().unwrap_or_default().chars().next()
+                            .map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_else(|| "◉".into())}</div>
+                        <div>
+                            <b>{move || auth.email.get().unwrap_or_default()}</b>
+                            <p>{move || format!("已收藏 {} 个项目 · 收藏已开启云同步", favs.with(|f| f.len()))}</p>
+                        </div>
+                    </div>
+                    <form class="auth-card" on:submit=move |e| {
+                        e.prevent_default();
+                        if let Some(token) = auth.token.get_untracked() {
+                            submit_change_password(token, new_password.get_untracked(), change_code.get_untracked(),
+                                msg, busy, new_password, change_code);
+                        }
+                    }>
+                        <h3>"修改密码"</h3>
+                        <p class="hint">"验证码会发送到你的账号邮箱。"</p>
+                        <label>"邮箱验证码"</label>
+                        <div class="code-row">
+                            <input type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码"
+                                prop:value=move || change_code.get()
+                                on:input=move |e| change_code.set(event_target_value(&e)) />
+                            <button type="button" class="code-btn"
+                                prop:disabled=move || busy.get() || (change_countdown.get() > 0)
+                                on:click=move |_| send_code(String::new(), auth.token.get_untracked(), true,
+                                    msg, busy, change_countdown, change_generation)>
+                                {move || if change_countdown.get() > 0 {
+                                    format!("{} 秒后重发", change_countdown.get())
+                                } else { "获取验证码".into() }}
+                            </button>
+                        </div>
+                        <label>"新密码"</label>
+                        <input type="password" autocomplete="new-password" placeholder="至少 8 位"
+                            prop:value=move || new_password.get()
+                            on:input=move |e| new_password.set(event_target_value(&e)) />
+                        <button type="submit" class="primary" prop:disabled=move || busy.get()>"确认修改"</button>
+                    </form>
+                    <button class="logout" on:click=move |_| {
+                        if let Some(token) = auth.token.get_untracked() {
+                            leptos::task::spawn_local(async move {
+                                let _ = post_empty::<serde::de::IgnoredAny>("/auth/logout", &token).await;
+                            });
+                        }
+                        clear_auth(auth);
+                        msg.set(Some((false, "已退出登录，本地收藏保留在本机".into())));
+                    }>"退出登录"</button>
+                }.into_any()
+            } else {
+                view! {
+                    <div class="auth-card">
+                        <div class="seg auth-seg">
+                            <button type="button" class:on=move || mode.get() != "register"
+                                on:click=move |_| mode.set("login")>"登录"</button>
+                            <button type="button" class:on=move || mode.get() == "register"
+                                on:click=move |_| mode.set("register")>"注册"</button>
+                        </div>
+                        <p class="hint">{move || match mode.get() {
+                            "register" => "邮箱加密码即可注册，收藏会同步到云端，换设备不丢失。",
+                            "code" => "验证码会发送到你的邮箱，忘记密码时也可以这样登录。",
+                            _ => "登录后收藏自动云同步，换设备不丢失。",
+                        }}</p>
+                        <form on:submit=move |e| {
+                            e.prevent_default();
+                            submit_credentials(mode.get_untracked(), email.get_untracked(),
+                                password.get_untracked(), code.get_untracked(), auth, favs, msg, busy);
+                        }>
+                            <label>"邮箱"</label>
+                            <input type="email" autocomplete="email" placeholder="you@example.com"
+                                prop:value=move || email.get()
+                                on:input=move |e| email.set(event_target_value(&e)) />
+                            {move || (mode.get() != "code").then(|| view! {
+                                <label>"密码"</label>
+                                <input type="password"
+                                    autocomplete=move || if mode.get() == "register" { "new-password" } else { "current-password" }
+                                    placeholder=move || if mode.get() == "register" { "至少 8 位" } else { "请输入密码" }
+                                    prop:value=move || password.get()
+                                    on:input=move |e| password.set(event_target_value(&e)) />
+                            })}
+                            {move || (mode.get() == "code").then(|| view! {
+                                <label>"邮箱验证码"</label>
+                                <div class="code-row">
+                                    <input type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位验证码"
+                                        prop:value=move || code.get()
+                                        on:input=move |e| code.set(event_target_value(&e)) />
+                                    <button type="button" class="code-btn"
+                                        prop:disabled=move || busy.get() || (countdown.get() > 0)
+                                        on:click=move |_| send_code(email.get_untracked(), None, false,
+                                            msg, busy, countdown, generation)>
+                                        {move || if countdown.get() > 0 {
+                                            format!("{} 秒后重发", countdown.get())
+                                        } else { "获取验证码".into() }}
+                                    </button>
+                                </div>
+                            })}
+                            <button type="submit" class="primary" prop:disabled=move || busy.get()>
+                                {move || if busy.get() { "请稍候…" } else {
+                                    match mode.get() { "register" => "注册并登录", "code" => "验证码登录", _ => "登录" }
+                                }}
+                            </button>
+                        </form>
+                        {move || (mode.get() != "register").then(|| view! {
+                            <button type="button" class="link-btn" on:click=move |_| {
+                                mode.set(if mode.get_untracked() == "code" { "login" } else { "code" });
+                            }>{move || if mode.get() == "code" { "改用密码登录" } else { "忘记密码？用验证码登录" }}</button>
+                        })}
+                    </div>
+                }.into_any()
+            }}
+        </div>
+    }
+}
+
 #[component]
 fn App() -> impl IntoView {
     let f = Feed {
@@ -189,6 +587,18 @@ fn App() -> impl IntoView {
     let input = RwSignal::new(String::new());
     let favs = RwSignal::new(LocalStorage::get::<Vec<Repo>>("fav").unwrap_or_default());
     let open = RwSignal::new(None::<Repo>);
+    let auth = Auth {
+        token: RwSignal::new(LocalStorage::get::<String>("auth_token").ok()),
+        email: RwSignal::new(LocalStorage::get::<String>("auth_email").ok()),
+    };
+    // 启动时已登录：本地收藏推上云端合并并拉回完整列表；401 说明登录失效，清掉状态
+    if let Some(token) = auth.token.get_untracked() {
+        leptos::task::spawn_local(async move {
+            if let Err((401, _)) = sync_favorites(&token, favs).await {
+                clear_auth(auth);
+            }
+        });
+    }
     f.reset();
     view! {
         <header>
@@ -219,14 +629,18 @@ fn App() -> impl IntoView {
             </form>
         })}
         <main>
-            {move || {
+            {move || if f.tab.get() == "me" {
+                view! { <Account auth favs /> }.into_any()
+            } else {
                 let list = if f.tab.get() == "fav" { favs.get() } else { f.items.get() };
-                cards(list, open)
+                cards(list, open).into_any()
             }}
         </main>
         {move || {
             let tab = f.tab.get();
-            if tab == "fav" {
+            if tab == "me" {
+                view! { <span></span> }.into_any()
+            } else if tab == "fav" {
                 favs.with(|l| l.is_empty()).then(|| view! { <p class="tip">"还没有收藏"</p> }).into_any()
             } else if f.loading.get() {
                 view! { <p class="tip">"加载中…"</p> }.into_any()
@@ -252,7 +666,7 @@ fn App() -> impl IntoView {
                 }><i>{icon}</i>{label}</button>
             }).collect_view()}
         </footer>
-        {move || open.get().map(|repo| view! { <Page repo open favs /> })}
+        {move || open.get().map(|repo| view! { <Page repo open favs auth /> })}
     }
 }
 

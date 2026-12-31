@@ -135,6 +135,30 @@ async fn delete_req(path: &str, token: &str) -> ApiResult<serde::de::IgnoredAny>
     parse(res).await
 }
 
+async fn get_auth<T: DeserializeOwned>(path: &str, token: &str) -> ApiResult<T> {
+    let res = gloo_net::http::Request::get(&format!("{API}{path}"))
+        .header("authorization", &format!("Bearer {token}"))
+        .send().await.map_err(|e| (0, e.to_string()))?;
+    parse(res).await
+}
+
+// 用户推荐到精选的记录（status: pending 待审核 / approved 已通过 / rejected 已拒绝）
+#[derive(Clone, Deserialize)]
+struct Recommendation {
+    full_name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    stars: u32,
+    #[serde(default)]
+    zh: Option<String>,
+    status: String,
+    #[serde(default)]
+    created: i64,
+}
+
 // 把本地收藏推上云端合并，返回的完整列表替换本地（登录后、启动时共用）
 async fn sync_favorites(token: &str, favs: RwSignal<Vec<Repo>>) -> ApiResult<()> {
     let items = favs.get_untracked();
@@ -183,6 +207,16 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
+// 客户端分页：总页数与夹紧后的有效页码（列表变短时不越界）
+fn total_pages(len: usize) -> u32 {
+    ((len + LOCAL_PAGE_SIZE - 1) / LOCAL_PAGE_SIZE).max(1) as u32
+}
+
+fn page_slice(list: Vec<Repo>, page: u32) -> Vec<Repo> {
+    let page = page.clamp(1, total_pages(list.len())) as usize;
+    list.into_iter().skip((page - 1) * LOCAL_PAGE_SIZE).take(LOCAL_PAGE_SIZE).collect()
+}
+
 fn cards(list: Vec<Repo>, open: RwSignal<Option<Repo>>) -> impl IntoView {
     list.into_iter()
         .map(|r| {
@@ -202,7 +236,11 @@ fn cards(list: Vec<Repo>, open: RwSignal<Option<Repo>>) -> impl IntoView {
 }
 
 #[component]
-fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, auth: Auth) -> impl IntoView {
+fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, auth: Auth,
+        tab: RwSignal<&'static str>, notice: Msg) -> impl IntoView {
+    let rec_msg: Msg = RwSignal::new(None);
+    let rec_busy = RwSignal::new(false);
+    let rec_done = RwSignal::new(false);
     let url = format!("{API}/detail?repo={}", encode(&repo.full_name));
     let detail = LocalResource::new(move || get::<Detail>(url.clone()));
     let name = repo.full_name.clone();
@@ -229,10 +267,43 @@ fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, aut
             });
         }
     };
+    let rec_item = repo.clone();
+    let recommend = move |_| {
+        if rec_busy.get_untracked() || rec_done.get_untracked() {
+            return;
+        }
+        let Some(token) = auth.token.get_untracked() else {
+            // 未登录：关详情、切到「我的」，提示带过去显示在账号页顶部
+            notice.set(Some((true, "登录后可推荐项目到精选".into())));
+            open.set(None);
+            tab.set("me");
+            return;
+        };
+        rec_busy.set(true);
+        rec_msg.set(None);
+        let item = rec_item.clone();
+        leptos::task::spawn_local(async move {
+            let result = post::<serde::de::IgnoredAny, _>("/recommendations", Some(&token), &item).await;
+            rec_busy.set(false);
+            match result {
+                Ok(_) => {
+                    rec_done.set(true);
+                    rec_msg.set(Some((false, "已推荐，等待管理员审核".into())));
+                }
+                Err((_, e)) => rec_msg.set(Some((true, e))),
+            }
+        });
+    };
     view! {
         <div id="detail">
             <button id="back" on:click=move |_| open.set(None)>"‹ 返回"</button>" "
-            <button on:click=toggle>{move || if saved() { "取消收藏" } else { "收藏" }}</button>
+            <button on:click=toggle>{move || if saved() { "取消收藏" } else { "收藏" }}</button>" "
+            <button prop:disabled=move || rec_busy.get() || rec_done.get() on:click=recommend>
+                {move || if rec_done.get() { "已推荐" } else if rec_busy.get() { "推荐中…" } else { "推荐到精选" }}
+            </button>
+            {move || rec_msg.get().map(|(err, text)| view! {
+                <p class="rec-msg" class:err=err class:ok=!err>{text}</p>
+            })}
             <h2>{repo.full_name.clone()}</h2>
             <p>{repo.description.clone()}</p>
             {move || match detail.get() {
@@ -257,40 +328,44 @@ struct Feed {
     sort: RwSignal<&'static str>,
     cat: RwSignal<&'static str>,
     query: RwSignal<String>,
-    items: RwSignal<Vec<Repo>>,
-    page: RwSignal<u32>,
+    items: RwSignal<Vec<Repo>>, // 当前页（发现）或全量列表（精选/搜索，客户端分页）
+    page: RwSignal<u32>,        // 发现 tab 的当前页码（1 起）
     loading: RwSignal<bool>,
-    done: RwSignal<bool>,
+    has_next: RwSignal<bool>,   // 发现 tab 是否还有下一页（本页满 30 条）
     error: RwSignal<Option<String>>,
     round: RwSignal<u32>,
 }
 
+const HOME_PAGE_SIZE: usize = 30; // 后端 feed 每页条数
+const LOCAL_PAGE_SIZE: usize = 10; // 精选/搜索/收藏客户端每页条数
+
 impl Feed {
-    // 切换栏目、分类或刷新时从第一页开始
+    // 切换栏目、排序、分类或刷新时从第一页开始
     fn reset(self) {
         self.round.update_untracked(|r| *r += 1);
         self.items.set(Vec::new());
-        self.page.set(0);
+        self.page.set(1);
         self.loading.set(false);
-        self.done.set(false);
+        self.has_next.set(false);
         self.error.set(None);
-        self.more();
+        self.load(1);
     }
 
-    fn more(self) {
-        if self.loading.get_untracked() || self.done.get_untracked() {
+    // 加载指定页并替换列表（发现走后端分页；精选/搜索只在 reset 时拉全量）
+    fn load(self, target: u32) {
+        if self.loading.get_untracked() {
             return;
         }
         let tab = self.tab.get_untracked();
         let query = self.query.get_untracked();
-        let page = self.page.get_untracked() + 1;
         let url = match tab {
-            "home" => format!("{API}/feed?tab={}&cat={}&page={page}", self.sort.get_untracked(), self.cat.get_untracked()),
+            "home" => format!("{API}/feed?tab={}&cat={}&page={target}", self.sort.get_untracked(), self.cat.get_untracked()),
             "pick" => format!("{API}/feed?tab=pick"),
             "search" if !query.is_empty() => format!("{API}/search?q={}", encode(&query)),
             _ => return,
         };
         let round = self.round.get_untracked();
+        self.page.set(target);
         self.loading.set(true);
         self.error.set(None);
         leptos::task::spawn_local(async move {
@@ -302,17 +377,8 @@ impl Feed {
             self.loading.set(false);
             match result {
                 Ok(list) => {
-                    if list.is_empty() || tab != "home" {
-                        self.done.set(true);
-                    }
-                    self.page.set(page);
-                    self.items.update(|all| {
-                        for r in list {
-                            if !all.iter().any(|x| x.full_name == r.full_name) {
-                                all.push(r);
-                            }
-                        }
-                    });
+                    self.has_next.set(tab == "home" && list.len() >= HOME_PAGE_SIZE);
+                    self.items.set(list);
                 }
                 Err(e) => self.error.set(Some(e)),
             }
@@ -437,7 +503,7 @@ fn submit_change_password(token: String, next: String, code: String, msg: Msg, b
 }
 
 #[component]
-fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>) -> impl IntoView {
+fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg) -> impl IntoView {
     let mode = RwSignal::new("login"); // login | register | code
     let email = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
@@ -450,9 +516,37 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>) -> impl IntoView {
     let generation = RwSignal::new(0u32);
     let change_countdown = RwSignal::new(0u32);
     let change_generation = RwSignal::new(0u32);
+    let recs = RwSignal::new(Vec::<Recommendation>::new());
+    let recs_error = RwSignal::new(None::<String>);
+    // 进入「我的」/登录后拉取我的推荐；退出登录清空
+    Effect::new(move |_| {
+        match auth.token.get() {
+            Some(token) => {
+                notice.set(None);
+                leptos::task::spawn_local(async move {
+                    match get_auth::<Vec<Recommendation>>("/recommendations/mine", &token).await {
+                        Ok(list) => {
+                            if auth.token.get_untracked().as_deref() == Some(token.as_str()) {
+                                recs.set(list);
+                                recs_error.set(None);
+                            }
+                        }
+                        Err((_, e)) => recs_error.set(Some(e)),
+                    }
+                });
+            }
+            None => {
+                recs.set(Vec::new());
+                recs_error.set(None);
+            }
+        }
+    });
 
     view! {
         <div class="account">
+            {move || notice.get().map(|(err, text)| view! {
+                <p class="msg" class:err=err class:ok=!err>{text}</p>
+            })}
             {move || msg.get().map(|(err, text)| view! {
                 <p class="msg" class:err=err class:ok=!err>{text}</p>
             })}
@@ -465,6 +559,33 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>) -> impl IntoView {
                             <b>{move || auth.email.get().unwrap_or_default()}</b>
                             <p>{move || format!("已收藏 {} 个项目 · 收藏已开启云同步", favs.with(|f| f.len()))}</p>
                         </div>
+                    </div>
+                    <div class="auth-card">
+                        <h3>"我的推荐"</h3>
+                        <p class="hint">"推荐到精选的项目，管理员审核通过后会出现在精选里。"</p>
+                        {move || match recs_error.get() {
+                            Some(e) => view! { <p class="rec-empty">{format!("推荐列表加载失败：{e}")}</p> }.into_any(),
+                            None if recs.with(|l| l.is_empty()) => view! {
+                                <p class="rec-empty">"还没有推荐过项目，在项目详情页可推荐到精选"</p>
+                            }.into_any(),
+                            None => view! {
+                                <div class="rec-list">
+                                    {move || recs.get().into_iter().map(|r| {
+                                        let (label, cls) = match r.status.as_str() {
+                                            "approved" => ("已通过", "badge approved"),
+                                            "rejected" => ("已拒绝", "badge rejected"),
+                                            _ => ("待审核", "badge pending"),
+                                        };
+                                        view! {
+                                            <div class="rec-row">
+                                                <span class="rec-name">{r.full_name}</span>
+                                                <span class=cls>{label}</span>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            }.into_any(),
+                        }}
                     </div>
                     <form class="auth-card" on:submit=move |e| {
                         e.prevent_default();
@@ -578,12 +699,14 @@ fn App() -> impl IntoView {
         cat: RwSignal::new(""),
         query: RwSignal::new(String::new()),
         items: RwSignal::new(Vec::new()),
-        page: RwSignal::new(0),
+        page: RwSignal::new(1),
         loading: RwSignal::new(false),
-        done: RwSignal::new(false),
+        has_next: RwSignal::new(false),
         error: RwSignal::new(None),
         round: RwSignal::new(0),
     };
+    let local_page = RwSignal::new(1u32); // 精选/搜索/收藏的客户端页码
+    let notice: Msg = RwSignal::new(None); // 详情页带到账号页的提示（如未登录推荐）
     let input = RwSignal::new(String::new());
     let favs = RwSignal::new(LocalStorage::get::<Vec<Repo>>("fav").unwrap_or_default());
     let open = RwSignal::new(None::<Repo>);
@@ -621,6 +744,7 @@ fn App() -> impl IntoView {
             <form on:submit=move |e| {
                 e.prevent_default();
                 f.query.set(input.get().trim().to_string());
+                local_page.set(1);
                 f.reset();
             }>
                 <input type="search" placeholder="搜索开源项目" prop:value=move || input.get()
@@ -629,31 +753,88 @@ fn App() -> impl IntoView {
             </form>
         })}
         <main>
-            {move || if f.tab.get() == "me" {
-                view! { <Account auth favs /> }.into_any()
-            } else {
-                let list = if f.tab.get() == "fav" { favs.get() } else { f.items.get() };
-                cards(list, open).into_any()
+            {move || match f.tab.get() {
+                "me" => view! { <Account auth favs notice /> }.into_any(),
+                "fav" => cards(page_slice(favs.get(), local_page.get()), open).into_any(),
+                "home" => cards(f.items.get(), open).into_any(),
+                _ => cards(page_slice(f.items.get(), local_page.get()), open).into_any(),
             }}
         </main>
         {move || {
             let tab = f.tab.get();
             if tab == "me" {
-                view! { <span></span> }.into_any()
-            } else if tab == "fav" {
-                favs.with(|l| l.is_empty()).then(|| view! { <p class="tip">"还没有收藏"</p> }).into_any()
-            } else if f.loading.get() {
+                return view! { <span></span> }.into_any();
+            }
+            if tab == "fav" {
+                if favs.with(|l| l.is_empty()) {
+                    return view! { <p class="tip">"还没有收藏"</p> }.into_any();
+                }
+                // 收藏：客户端分页
+                return view! {
+                    <div class="pager">
+                        <button prop:disabled=move || local_page.get() <= 1
+                            on:click=move |_| {
+                                let eff = local_page.get_untracked().clamp(1, total_pages(favs.with_untracked(|l| l.len())));
+                                local_page.set(eff.saturating_sub(1).max(1));
+                            }>"‹ 上一页"</button>
+                        <span>{move || format!("第 {} 页", local_page.get().clamp(1, total_pages(favs.with(|l| l.len()))))}</span>
+                        <button prop:disabled=move || local_page.get() >= total_pages(favs.with(|l| l.len()))
+                            on:click=move |_| local_page.update(|p| *p = (*p + 1).min(total_pages(favs.with_untracked(|l| l.len()))))>"下一页 ›"</button>
+                    </div>
+                }.into_any();
+            }
+            if f.loading.get() && f.items.with(|l| l.is_empty()) {
+                return view! { <p class="tip">"加载中…"</p> }.into_any();
+            }
+            if tab == "search" && f.query.with(|q| q.is_empty()) {
+                return view! { <p class="tip">"输入关键词搜索 GitHub 项目"</p> }.into_any();
+            }
+            if f.items.with(|l| l.is_empty()) {
+                return match f.error.get() {
+                    Some(e) => view! {
+                        <p class="tip">{format!("加载失败：{e}")}</p>
+                        <p class="tip"><button on:click=move |_| { f.round.update_untracked(|r| *r += 1); f.load(f.page.get_untracked()); }>"重试"</button></p>
+                    }.into_any(),
+                    None => view! { <p class="tip">"这里还没有内容"</p> }.into_any(),
+                };
+            }
+            // 有内容：错误/加载提示在上，分页器在下
+            let status = if f.loading.get() {
                 view! { <p class="tip">"加载中…"</p> }.into_any()
             } else if let Some(e) = f.error.get() {
-                view! { <p class="tip">{format!("加载失败：{e}")}</p> <p class="tip"><button on:click=move |_| f.more()>"重试"</button></p> }.into_any()
-            } else if tab == "search" && f.query.with(|q| q.is_empty()) {
-                view! { <p class="tip">"输入关键词搜索 GitHub 项目"</p> }.into_any()
-            } else if f.items.with(|l| l.is_empty()) {
-                view! { <p class="tip">"这里还没有内容"</p> }.into_any()
-            } else if f.done.get() {
-                view! { <p class="tip">"到底了"</p> }.into_any()
+                view! {
+                    <p class="tip">{format!("加载失败：{e}")} <button on:click=move |_| f.load(f.page.get_untracked())>"重试"</button></p>
+                }.into_any()
             } else {
-                view! { <p class="tip"><button id="more" on:click=move |_| f.more()>"加载更多"</button></p> }.into_any()
+                view! { <span></span> }.into_any()
+            };
+            if tab == "home" {
+                // 发现：后端真分页
+                view! {
+                    {status}
+                    <div class="pager">
+                        <button prop:disabled=move || f.loading.get() || f.page.get() <= 1
+                            on:click=move |_| f.load(f.page.get_untracked().saturating_sub(1).max(1))>"‹ 上一页"</button>
+                        <span>{move || format!("第 {} 页", f.page.get())}</span>
+                        <button prop:disabled=move || f.loading.get() || !f.has_next.get()
+                            on:click=move |_| f.load(f.page.get_untracked() + 1)>"下一页 ›"</button>
+                    </div>
+                }.into_any()
+            } else {
+                // 精选/搜索：客户端分页
+                view! {
+                    {status}
+                    <div class="pager">
+                        <button prop:disabled=move || local_page.get() <= 1
+                            on:click=move |_| {
+                                let eff = local_page.get_untracked().clamp(1, total_pages(f.items.with_untracked(|l| l.len())));
+                                local_page.set(eff.saturating_sub(1).max(1));
+                            }>"‹ 上一页"</button>
+                        <span>{move || format!("第 {} 页", local_page.get().clamp(1, total_pages(f.items.with(|l| l.len()))))}</span>
+                        <button prop:disabled=move || local_page.get() >= total_pages(f.items.with(|l| l.len()))
+                            on:click=move |_| local_page.update(|p| *p = (*p + 1).min(total_pages(f.items.with_untracked(|l| l.len()))))>"下一页 ›"</button>
+                    </div>
+                }.into_any()
             }
         }}
         <footer>
@@ -661,12 +842,14 @@ fn App() -> impl IntoView {
                 <button class:on=move || f.tab.get() == key on:click=move |_| {
                     if f.tab.get_untracked() != key {
                         f.tab.set(key);
+                        local_page.set(1);
+                        notice.set(None);
                         f.reset();
                     }
                 }><i>{icon}</i>{label}</button>
             }).collect_view()}
         </footer>
-        {move || open.get().map(|repo| view! { <Page repo open favs auth /> })}
+        {move || open.get().map(|repo| view! { <Page repo open favs auth tab=f.tab notice /> })}
     }
 }
 

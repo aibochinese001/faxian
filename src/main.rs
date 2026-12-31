@@ -3,6 +3,7 @@ use leptos::prelude::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 const API: &str = "https://faxian.yunzhi.dev/api";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const TABS: [(&str, &str, &str); 5] = [("home", "发现", "◎"), ("pick", "精选", "✦"), ("search", "搜索", "⌕"), ("fav", "收藏", "♡"), ("me", "我的", "◉")];
 const SORTS: [(&str, &str); 3] = [("up", "飙升"), ("hot", "热门"), ("new", "最新")];
 const CATS: [(&str, &str); 14] = [("", "全部"), ("ai", "AI"), ("web", "Web"), ("dev", "开发工具"), ("mobile", "移动"), ("data", "数据库"), ("sec", "安全"), ("ops", "自托管"), ("edu", "教育"), ("game", "游戏"), ("shop", "电商"), ("fin", "金融"), ("health", "医疗"), ("design", "设计")];
@@ -389,6 +390,66 @@ impl Feed {
 // ---------- 我的（账号页） ----------
 type Msg = RwSignal<Option<(bool, String)>>; // (是否错误, 文案)
 
+// ---------- 版本检测 ----------
+#[derive(Deserialize)]
+struct Downloads {
+    #[serde(default)]
+    version: Option<String>, // 线上最新版本号，只用这个字段
+}
+
+#[derive(Clone, PartialEq)]
+enum UpdateState {
+    Checking,
+    Latest,
+    Available(String), // 新版本号（不带 v 前缀）
+    Failed,
+}
+
+// 按 . 分段数字比较，容忍 v 前缀和段尾的非数字后缀（如 0.3.2-beta）
+fn version_newer(latest: &str, current: &str) -> bool {
+    fn parse(s: &str) -> Vec<u32> {
+        s.trim().trim_start_matches(['v', 'V']).split('.')
+            .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0))
+            .collect()
+    }
+    let (a, b) = (parse(latest), parse(current));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+// 查线上最新版本更新状态；notice 传 Some 时（启动检测）有新版提示一次，每版只提示一次
+fn check_update(update: RwSignal<UpdateState>, notice: Option<Msg>) {
+    update.set(UpdateState::Checking);
+    leptos::task::spawn_local(async move {
+        match get::<Downloads>(format!("{API}/downloads")).await {
+            Ok(d) => match d.version {
+                Some(raw) => {
+                    let latest = raw.trim().trim_start_matches(['v', 'V']).to_string();
+                    if version_newer(&latest, VERSION) {
+                        if let Some(notice) = notice {
+                            if LocalStorage::get::<String>("update_notified").ok().as_deref() != Some(latest.as_str()) {
+                                let _ = LocalStorage::set("update_notified", &latest);
+                                notice.set(Some((false,
+                                    format!("发现新版本 v{latest}，可在「我的」下载更新"))));
+                            }
+                        }
+                        update.set(UpdateState::Available(latest));
+                    } else {
+                        update.set(UpdateState::Latest);
+                    }
+                }
+                None => update.set(UpdateState::Failed),
+            },
+            Err(_) => update.set(UpdateState::Failed),
+        }
+    });
+}
+
 fn apply_login(auth: Auth, favs: RwSignal<Vec<Repo>>, msg: Msg, resp: AuthResp) {
     let _ = LocalStorage::set("auth_token", &resp.token);
     let _ = LocalStorage::set("auth_email", &resp.email);
@@ -503,7 +564,7 @@ fn submit_change_password(token: String, next: String, code: String, msg: Msg, b
 }
 
 #[component]
-fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg) -> impl IntoView {
+fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg, update: RwSignal<UpdateState>) -> impl IntoView {
     let mode = RwSignal::new("login"); // login | register | code
     let email = RwSignal::new(String::new());
     let password = RwSignal::new(String::new());
@@ -544,9 +605,6 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg) -> impl IntoView 
 
     view! {
         <div class="account">
-            {move || notice.get().map(|(err, text)| view! {
-                <p class="msg" class:err=err class:ok=!err>{text}</p>
-            })}
             {move || msg.get().map(|(err, text)| view! {
                 <p class="msg" class:err=err class:ok=!err>{text}</p>
             })}
@@ -687,6 +745,27 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg) -> impl IntoView 
                     </div>
                 }.into_any()
             }}
+            <div class="auth-card">
+                <h3>"版本"</h3>
+                <p class="hint">{format!("当前版本 v{VERSION}")}</p>
+                <div class="code-row">
+                    <p class="hint" style="flex:1;margin:0;align-self:center">
+                        {move || match update.get() {
+                            UpdateState::Checking => "检测中…".to_string(),
+                            UpdateState::Latest => "已是最新版本".to_string(),
+                            UpdateState::Available(v) => format!("发现新版本 v{v}"),
+                            UpdateState::Failed => "检测失败".to_string(),
+                        }}
+                    </p>
+                    <button type="button" class="code-btn" style="padding:9px 16px"
+                        prop:disabled={move || update.get() == UpdateState::Checking}
+                        on:click=move |_| check_update(update, None)>"检查更新"</button>
+                </div>
+                {move || matches!(update.get(), UpdateState::Available(_)).then(|| view! {
+                    <a class="primary" href="https://faxian.yunzhi.dev/#download" target="_blank"
+                        style="display:block;text-align:center;text-decoration:none;box-sizing:border-box">"下载新版本"</a>
+                })}
+            </div>
         </div>
     }
 }
@@ -723,11 +802,19 @@ fn App() -> impl IntoView {
         });
     }
     f.reset();
+    // 启动时检测一次新版本（不阻塞界面），有新版经 notice 提示一次
+    let update = RwSignal::new(UpdateState::Checking);
+    check_update(update, Some(notice));
     view! {
         <header>
             <span>"发现"</span>
             <button on:click=move |_| f.reset()>"刷新"</button>
         </header>
+        {move || notice.get().map(|(err, text)| view! {
+            <div class="account">
+                <p class="msg" class:err=err class:ok=!err>{text}</p>
+            </div>
+        })}
         {move || (f.tab.get() == "home").then(|| view! {
             <div class="row seg">
                 {SORTS.into_iter().map(|(key, label)| view! {
@@ -754,7 +841,7 @@ fn App() -> impl IntoView {
         })}
         <main>
             {move || match f.tab.get() {
-                "me" => view! { <Account auth favs notice /> }.into_any(),
+                "me" => view! { <Account auth favs notice update /> }.into_any(),
                 "fav" => cards(page_slice(favs.get(), local_page.get()), open).into_any(),
                 "home" => cards(f.items.get(), open).into_any(),
                 _ => cards(page_slice(f.items.get(), local_page.get()), open).into_any(),
@@ -840,6 +927,7 @@ fn App() -> impl IntoView {
         <footer>
             {TABS.into_iter().map(|(key, label, icon)| view! {
                 <button class:on=move || f.tab.get() == key on:click=move |_| {
+                    open.set(None);
                     if f.tab.get_untracked() != key {
                         f.tab.set(key);
                         local_page.set(1);

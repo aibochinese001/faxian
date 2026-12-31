@@ -1,6 +1,15 @@
 name: build
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths: ['.github/workflows/build.yml', 'src/**', 'src-tauri/**', 'Cargo.toml', 'index.html']
 
+# 同一分支的连续 push 只保留最新一次，避免排队重复构建
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   desktop:
     strategy:
@@ -47,9 +56,156 @@ jobs:
       - run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
       - run: cargo tauri android init
       - run: cargo tauri icon icon.svg
-      - run: cargo tauri android build --debug --apk --target aarch64
+      # release 构建：不再 --debug（debug 的 Rust 动态库带完整 debuginfo，是体积暴涨的主因）
+      - run: cargo tauri android build --apk --target aarch64
+      # Gradle 的 release 产物是未签名的，未签名 APK 装不上，必须 zipalign + apksigner
+      - name: zipalign + apksigner 签名
+        env:
+          KS_B64: ${{ secrets.APK_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.APK_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.APK_KEY_ALIAS }}
+          KS_KPASS: ${{ secrets.APK_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          OUT=src-tauri/gen/android/app/build/outputs/apk
+          KS=keystore.jks
+          if [ -n "${KS_B64:-}" ]; then
+            printf '%s' "$KS_B64" | base64 -d > "$KS"
+            echo "使用仓库 Secrets 里的签名密钥（可覆盖安装）"
+            PASS="$KS_PASS"; ALIAS="${KS_ALIAS:-faxian}"; KP="$KS_KPASS"
+          else
+            PASS=$(openssl rand -hex 16); ALIAS=faxian; KP=$PASS
+            keytool -genkeypair -v -keystore "$KS" -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10950 \
+              -storepass "$PASS" -keypass "$KP" -dname "CN=faxian,OU=dev,O=aibochinese"
+            echo "警告：未配置 APK_KEYSTORE_BASE64，本次用随机临时密钥签名。"
+            echo "警告：每次构建签名不同，覆盖安装会失败，须先卸载旧版本。"
+            echo "警告：正式分发前请在仓库 Secrets 里固化这 4 个值：APK_KEYSTORE_BASE64 / APK_KEYSTORE_PASSWORD / APK_KEY_ALIAS / APK_KEY_PASSWORD"
+          fi
+          found=0
+          for a in $(find "$OUT" -name '*.apk' -type f); do
+            found=1
+            dir=$(dirname "$a"); base=$(basename "$a" .apk); base=${base%-unsigned}
+            "$BT/zipalign" -p -f 4 "$a" "$dir/$base.aligned.apk"
+            "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$PASS" --ks-key-alias "$ALIAS" \
+              --key-pass "pass:$KP" --out "$dir/$base-signed.apk" "$dir/$base.aligned.apk"
+            "$BT/apksigner" verify --verbose "$dir/$base-signed.apk" | head -5
+            rm -f "$a" "$dir/$base.aligned.apk"
+          done
+          [ "$found" = 1 ] || { echo "找不到任何 APK 产物"; find "$OUT" -type f | head -20; exit 1; }
+          rm -f "$KS"
+          echo "=== 最终 APK 体积 ==="; find "$OUT" -name '*.apk' -type f -exec ls -l {} +
       - uses: actions/upload-artifact@v4
         with:
           name: faxian-android
           path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
+
+  # 用 GitHub OIDC 临时令牌把安装包交给 Worker 写入 R2，无需任何密钥
+  publish:
+    needs: [desktop, android]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Upload to R2
+        run: |
+          cat > upload.mjs <<'EOF'
+          import { readdirSync, readFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const API = 'https://faxian-web.aibogroup-0d4.workers.dev/api/upload/';
+          const CHUNK = 50 * 1024 * 1024;
+          const all = readdirSync('artifacts', { recursive: true }).map((f) => join('artifacts', f));
+
+          async function call(url, method, body) {
+            const t = await fetch(process.env.ACTIONS_ID_TOKEN_REQUEST_URL + '&audience=faxian-upload', {
+              headers: { authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+            });
+            const { value } = await t.json();
+            const r = await fetch(url, { method, body, headers: { authorization: 'Bearer ' + value } });
+            if (!r.ok) throw new Error(method + ' ' + r.status + ' ' + (await r.text()));
+            return r.json();
+          }
+
+          for (const [ext, name] of [['.apk', 'faxian.apk'], ['.exe', 'faxian-setup.exe'], ['.dmg', 'faxian.dmg']]) {
+            const file = all.find((f) => f.endsWith(ext));
+            if (!file) throw new Error('找不到 ' + ext);
+            const data = readFileSync(file);
+            const { uploadId } = await call(API + name + '?action=create', 'POST');
+            const q = API + name + '?uploadId=' + encodeURIComponent(uploadId);
+            const parts = [];
+            for (let i = 0; i * CHUNK < data.length; i++) {
+              parts.push(await call(q + '&part=' + (i + 1), 'PUT', data.subarray(i * CHUNK, (i + 1) * CHUNK)));
+            }
+            await call(q + '&action=complete', 'POST', JSON.stringify({ parts }));
+            console.log('已上传', name, data.length);
+          }
+          EOF
+          node upload.mjs
+
+  # 发行版：push tag v* 建正式发行版；push main 建 v<版本号> 的滚动预发布，作为常开下载入口
+  release:
+    needs: [desktop, android]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: 按版本号命名资产
+        run: |
+          set -euo pipefail
+          VER=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' src-tauri/tauri.conf.json | head -1)
+          test -n "$VER" || { echo "读不到 src-tauri/tauri.conf.json 里的 version"; exit 1; }
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
+          mkdir -p pub
+          cp "$(find out -name '*.apk' -type f | head -1)" "pub/faxian-android-arm64-v$VER.apk"
+          cp "$(find out -name '*.exe' -type f | head -1)" "pub/faxian-windows-setup-v$VER.exe"
+          cp "$(find out -name '*.dmg' -type f | head -1)" "pub/faxian-macos-universal-v$VER.dmg"
+          ls -l pub
+      - name: 发布到 GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ref="${GITHUB_REF}"
+          if [ "${ref#refs/tags/v}" != "$ref" ]; then
+            TAG="${ref#refs/tags/}"; PREREL=""; KIND="正式版本"
+          else
+            TAG="v$VERSION"; PREREL="--prerelease"; KIND="main 滚动构建"
+          fi
+          cat > notes.md <<EOF
+          发现 $TAG · $KIND
+
+          - 构建 commit：${GITHUB_SHA}
+          - 触发分支/tag：${GITHUB_REF_NAME}
+
+          | 平台 | 安装包 |
+          | --- | --- |
+          | Android arm64 | faxian-android-arm64-v$VERSION.apk |
+          | Windows x64 | faxian-windows-setup-v$VERSION.exe |
+          | macOS universal | faxian-macos-universal-v$VERSION.dmg |
+
+          安卓为 release 构建，已 zipalign + apksigner 签名。R2 直链名（faxian.apk 等）保持不变，落地页下载不受影响。
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" pub/* --clobber
+            gh release edit "$TAG" --title "发现 $TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" pub/* --title "发现 $TAG" --notes-file notes.md $PREREL
+          fi
+          echo "=== 发行版内容 ==="
+          gh release view "$TAG"

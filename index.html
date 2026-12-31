@@ -48,7 +48,7 @@ body>header>button{
 body>header>button:active{background:var(--active)}
 
 /* ---------- 筛选行（排序 / 分类） ---------- */
-.row{display:flex;gap:8px;overflow-x:auto;padding:6px 16px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.row{flex:none;display:flex;gap:8px;overflow-x:auto;padding:6px 16px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .row::-webkit-scrollbar{display:none}
 .row>button{
   flex:none;border:1px solid var(--border);background:var(--surface);color:var(--muted);
@@ -75,7 +75,8 @@ body>form>button{
 
 /* ---------- 卡片流 ---------- */
 main{
-  flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
+  /* flex-basis 必须是 0：写成 auto 时基准=内容高度，卡片一多会把同级的排序/分类行压成几像素 */
+  flex:1 1 0;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
   padding:8px 14px 16px;display:flex;flex-direction:column;gap:10px
 }
 .card{
@@ -157,4 +158,4 @@ document.addEventListener('click', (e) => {
 </body>
 </html>
 
-<!-- build v0.2.1 -->
+<!-- build v0.2.2 -->

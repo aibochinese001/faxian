@@ -298,7 +298,7 @@ fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, aut
         <div id="detail">
             <button id="back" on:click=move |_| open.set(None)>"‹ 返回"</button>" "
             <button on:click=toggle>{move || if saved() { "取消收藏" } else { "收藏" }}</button>" "
-            <button prop:disabled=move || rec_busy.get() || rec_done.get() on:click=recommend>
+            <button prop:disabled={move || rec_busy.get() || rec_done.get()} on:click=recommend>
                 {move || if rec_done.get() { "已推荐" } else if rec_busy.get() { "推荐中…" } else { "推荐到精选" }}
             </button>
             {move || rec_msg.get().map(|(err, text)| view! {
@@ -602,7 +602,7 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg) -> impl IntoView 
                                 prop:value=move || change_code.get()
                                 on:input=move |e| change_code.set(event_target_value(&e)) />
                             <button type="button" class="code-btn"
-                                prop:disabled=move || busy.get() || (change_countdown.get() > 0)
+                                prop:disabled={move || busy.get() || (change_countdown.get() > 0)}
                                 on:click=move |_| send_code(String::new(), auth.token.get_untracked(), true,
                                     msg, busy, change_countdown, change_generation)>
                                 {move || if change_countdown.get() > 0 {
@@ -614,7 +614,7 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg) -> impl IntoView 
                         <input type="password" autocomplete="new-password" placeholder="至少 8 位"
                             prop:value=move || new_password.get()
                             on:input=move |e| new_password.set(event_target_value(&e)) />
-                        <button type="submit" class="primary" prop:disabled=move || busy.get()>"确认修改"</button>
+                        <button type="submit" class="primary" prop:disabled={move || busy.get()}>"确认修改"</button>
                     </form>
                     <button class="logout" on:click=move |_| {
                         if let Some(token) = auth.token.get_untracked() {
@@ -664,7 +664,7 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg) -> impl IntoView 
                                         prop:value=move || code.get()
                                         on:input=move |e| code.set(event_target_value(&e)) />
                                     <button type="button" class="code-btn"
-                                        prop:disabled=move || busy.get() || (countdown.get() > 0)
+                                        prop:disabled={move || busy.get() || (countdown.get() > 0)}
                                         on:click=move |_| send_code(email.get_untracked(), None, false,
                                             msg, busy, countdown, generation)>
                                         {move || if countdown.get() > 0 {
@@ -673,7 +673,7 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg) -> impl IntoView 
                                     </button>
                                 </div>
                             })}
-                            <button type="submit" class="primary" prop:disabled=move || busy.get()>
+                            <button type="submit" class="primary" prop:disabled={move || busy.get()}>
                                 {move || if busy.get() { "请稍候…" } else {
                                     match mode.get() { "register" => "注册并登录", "code" => "验证码登录", _ => "登录" }
                                 }}
@@ -772,13 +772,13 @@ fn App() -> impl IntoView {
                 // 收藏：客户端分页
                 return view! {
                     <div class="pager">
-                        <button prop:disabled=move || local_page.get() <= 1
+                        <button prop:disabled={move || local_page.get() <= 1}
                             on:click=move |_| {
                                 let eff = local_page.get_untracked().clamp(1, total_pages(favs.with_untracked(|l| l.len())));
                                 local_page.set(eff.saturating_sub(1).max(1));
                             }>"‹ 上一页"</button>
                         <span>{move || format!("第 {} 页", local_page.get().clamp(1, total_pages(favs.with(|l| l.len()))))}</span>
-                        <button prop:disabled=move || local_page.get() >= total_pages(favs.with(|l| l.len()))
+                        <button prop:disabled={move || local_page.get() >= total_pages(favs.with(|l| l.len()))}
                             on:click=move |_| local_page.update(|p| *p = (*p + 1).min(total_pages(favs.with_untracked(|l| l.len()))))>"下一页 ›"</button>
                     </div>
                 }.into_any();
@@ -813,10 +813,10 @@ fn App() -> impl IntoView {
                 view! {
                     {status}
                     <div class="pager">
-                        <button prop:disabled=move || f.loading.get() || f.page.get() <= 1
+                        <button prop:disabled={move || f.loading.get() || f.page.get() <= 1}
                             on:click=move |_| f.load(f.page.get_untracked().saturating_sub(1).max(1))>"‹ 上一页"</button>
                         <span>{move || format!("第 {} 页", f.page.get())}</span>
-                        <button prop:disabled=move || f.loading.get() || !f.has_next.get()
+                        <button prop:disabled={move || f.loading.get() || !f.has_next.get()}
                             on:click=move |_| f.load(f.page.get_untracked() + 1)>"下一页 ›"</button>
                     </div>
                 }.into_any()
@@ -825,13 +825,13 @@ fn App() -> impl IntoView {
                 view! {
                     {status}
                     <div class="pager">
-                        <button prop:disabled=move || local_page.get() <= 1
+                        <button prop:disabled={move || local_page.get() <= 1}
                             on:click=move |_| {
                                 let eff = local_page.get_untracked().clamp(1, total_pages(f.items.with_untracked(|l| l.len())));
                                 local_page.set(eff.saturating_sub(1).max(1));
                             }>"‹ 上一页"</button>
                         <span>{move || format!("第 {} 页", local_page.get().clamp(1, total_pages(f.items.with(|l| l.len()))))}</span>
-                        <button prop:disabled=move || local_page.get() >= total_pages(f.items.with(|l| l.len()))
+                        <button prop:disabled={move || local_page.get() >= total_pages(f.items.with(|l| l.len()))}
                             on:click=move |_| local_page.update(|p| *p = (*p + 1).min(total_pages(f.items.with_untracked(|l| l.len()))))>"下一页 ›"</button>
                     </div>
                 }.into_any()

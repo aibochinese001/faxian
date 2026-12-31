@@ -164,10 +164,47 @@ body>footer>button.on>i{transform:none}
   border-radius:10px;padding:11px 16px;font-weight:600;font-size:14px
 }
 
+/* ---------- 分页器（上一页 / 第 X 页 / 下一页） ---------- */
+.pager{
+  flex:none;display:flex;align-items:center;justify-content:center;gap:18px;
+  padding:8px 16px 12px
+}
+.pager>button{
+  border:1px solid var(--border);background:var(--surface);color:var(--accent);
+  border-radius:999px;padding:7px 18px;font-size:13px;font-weight:600;white-space:nowrap
+}
+.pager>button:active{background:var(--active)}
+.pager>button:disabled{color:var(--muted);opacity:.45;cursor:default}
+.pager>span{font-size:13px;color:var(--muted);font-family:var(--mono);white-space:nowrap}
+
+/* ---------- 详情页推荐提示 ---------- */
+#detail>button:disabled{color:var(--muted);opacity:.6;cursor:default}
+.rec-msg{margin:12px 0 0;padding:9px 12px;border-radius:10px;font-size:13px;
+  border:1px solid var(--border);background:var(--surface)}
+.rec-msg.ok{color:var(--success);background:var(--success-soft);border-color:transparent}
+.rec-msg.err{color:var(--danger)}
+
+/* ---------- 我的推荐 ---------- */
+.rec-empty{margin:8px 0 2px;color:var(--muted);font-size:13px;line-height:1.55}
+.rec-list{display:flex;flex-direction:column}
+.rec-row{
+  display:flex;align-items:center;gap:10px;padding:9px 0;
+  border-top:1px solid var(--border)
+}
+.rec-row:first-child{border-top:0}
+.rec-name{flex:1;min-width:0;font-family:var(--mono);font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.badge{
+  flex:none;font-size:11.5px;font-weight:600;border-radius:999px;padding:2px 10px;
+  background:var(--active);color:var(--muted)
+}
+.badge.pending{background:var(--accent-soft);color:var(--accent)}
+.badge.approved{background:var(--success-soft);color:var(--success)}
+.badge.rejected{color:var(--danger)}
+
 /* ---------- 宽屏（桌面窗口 / 平板）居中，避免卡片拉满 ---------- */
 @media (min-width:700px){
   body{padding-top:12px}
-  body>header,.row,body>form,main,body>.tip,body>footer,#detail{
+  body>header,.row,body>form,main,body>.tip,.pager,body>footer,#detail{
     max-width:760px;width:100%;margin-inline:auto
   }
   body>footer{border-left:1px solid var(--border);border-right:1px solid var(--border)}

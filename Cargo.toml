@@ -1,6 +1,6 @@
 [package]
 name = "faxian-ui"
-version = "0.1.0"
+version = "0.2.2"
 edition = "2021"
 
 [workspace]
@@ -18,5 +18,5 @@ serde = { version = "1", features = ["derive"] }
 opt-level = "s"
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = "symbols"
+# 注意：不要加 panic = "abort"。wry/tauri 依赖 panic unwind，实测会让桌面与安卓两端编译同时失败。

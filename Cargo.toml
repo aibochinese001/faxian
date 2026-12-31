@@ -11,3 +11,12 @@ leptos = { version = "0.8", features = ["csr"] }
 gloo-net = { version = "0.6", features = ["http", "json"] }
 gloo-storage = "0.3"
 serde = { version = "1", features = ["derive"] }
+
+# release 只减体积。必须放在 workspace 根：src-tauri 是成员包，
+# 其内部的 profile 段会被 Cargo 忽略并警告 "profiles for the non root package will be ignored"。
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

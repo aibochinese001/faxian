@@ -111,6 +111,7 @@ jobs:
     permissions:
       id-token: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -137,10 +138,11 @@ jobs:
             return r.json();
           }
 
-          for (const [ext, name] of [['.apk', 'faxian.apk'], ['.exe', 'faxian-setup.exe'], ['.dmg', 'faxian.dmg']]) {
-            const file = all.find((f) => f.endsWith(ext));
-            if (!file) throw new Error('找不到 ' + ext);
-            const data = readFileSync(file);
+          const ver = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8')).version;
+          if (!ver) throw new Error('tauri.conf.json 里没有 version');
+          console.log('版本', ver);
+
+          async function upload(name, data) {
             const { uploadId } = await call(API + name + '?action=create', 'POST');
             const q = API + name + '?uploadId=' + encodeURIComponent(uploadId);
             const parts = [];
@@ -150,10 +152,36 @@ jobs:
             await call(q + '&action=complete', 'POST', JSON.stringify({ parts }));
             console.log('已上传', name, data.length);
           }
+
+          const platforms = [
+            ['android', '.apk', 'faxian-android-arm64-v' + ver + '.apk', 'faxian.apk'],
+            ['windows', '.exe', 'faxian-windows-setup-v' + ver + '.exe', 'faxian-setup.exe'],
+            ['macos', '.dmg', 'faxian-macos-universal-v' + ver + '.dmg', 'faxian.dmg'],
+          ];
+          const files = {};
+          // 1) 先传带版本号的正式文件名
+          for (const [key, ext, name] of platforms) {
+            const file = all.find((f) => f.endsWith(ext));
+            if (!file) throw new Error('找不到 ' + ext);
+            const data = readFileSync(file);
+            files[key] = { name, size: data.length, data };
+            await upload(name, data);
+          }
+          // 2) 再传无版本号别名（旧链接兼容）
+          for (const [key, , , alias] of platforms) {
+            await upload(alias, files[key].data);
+          }
+          // 3) 最后传 version.json，作为「本版本发布完成」标记
+          const manifest = {
+            version: ver,
+            released_at: new Date().toISOString(),
+            files: Object.fromEntries(Object.entries(files).map(([k, v]) => [k, { name: v.name, size: v.size }])),
+          };
+          await upload('version.json', Buffer.from(JSON.stringify(manifest, null, 2)));
           EOF
           node upload.mjs
 
-  # 发行版：push main 或 tag v* 都建 v<版本号> 正式发行版
+  # 发行版：push main 或 tag v* 都建 v<版本号> 正式发行版（不再标预发行）
   release:
     needs: [desktop, android]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')

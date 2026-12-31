@@ -153,7 +153,7 @@ jobs:
           EOF
           node upload.mjs
 
-  # 发行版：push tag v* 建正式发行版；push main 建 v<版本号> 的滚动预发布，作为常开下载入口
+  # 发行版：push main 或 tag v* 都建 v<版本号> 正式发行版
   release:
     needs: [desktop, android]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
@@ -185,7 +185,7 @@ jobs:
           if [ "${ref#refs/tags/v}" != "$ref" ]; then
             TAG="${ref#refs/tags/}"; PREREL=""; KIND="正式版本"
           else
-            TAG="v$VERSION"; PREREL="--prerelease"; KIND="main 滚动构建"
+            TAG="v$VERSION"; PREREL=""; KIND="正式版本"
           fi
           cat > notes.md <<EOF
           发现 $TAG · $KIND
@@ -203,7 +203,7 @@ jobs:
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" pub/* --clobber
-            gh release edit "$TAG" --title "发现 $TAG" --notes-file notes.md
+            gh release edit "$TAG" --title "发现 $TAG" --notes-file notes.md --prerelease=false
           else
             gh release create "$TAG" pub/* --title "发现 $TAG" --notes-file notes.md $PREREL
           fi

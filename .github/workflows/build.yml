@@ -6,6 +6,10 @@ on:
     tags: ['v*']
     paths: ['.github/workflows/build.yml', 'src/**', 'src-tauri/**', 'Cargo.toml', 'index.html']
 
+# 同一分支的连续 push 只保留最新一次，避免排队重复构建
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   desktop:
     strategy:
@@ -149,7 +153,7 @@ jobs:
           EOF
           node upload.mjs
 
-  # 发行版：push tag v* 建正式发行版；main 构建滚动更新 latest 预发布，作为常开下载入口
+  # 发行版：push tag v* 建正式发行版；push main 建 v<版本号> 的滚动预发布，作为常开下载入口
   release:
     needs: [desktop, android]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
@@ -157,15 +161,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: out
-      - name: 准备资产名
+      - name: 按版本号命名资产
         run: |
+          set -euo pipefail
+          VER=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' src-tauri/tauri.conf.json | head -1)
+          test -n "$VER" || { echo "读不到 src-tauri/tauri.conf.json 里的 version"; exit 1; }
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
           mkdir -p pub
-          cp "$(find out -name '*.apk' -type f | head -1)" pub/faxian.apk
-          cp "$(find out -name '*.exe' -type f | head -1)" pub/faxian-setup.exe
-          cp "$(find out -name '*.dmg' -type f | head -1)" pub/faxian.dmg
+          cp "$(find out -name '*.apk' -type f | head -1)" "pub/faxian-android-arm64-v$VER.apk"
+          cp "$(find out -name '*.exe' -type f | head -1)" "pub/faxian-windows-setup-v$VER.exe"
+          cp "$(find out -name '*.dmg' -type f | head -1)" "pub/faxian-macos-universal-v$VER.dmg"
           ls -l pub
       - name: 发布到 GitHub Releases
         env:
@@ -174,27 +183,29 @@ jobs:
           set -euo pipefail
           ref="${GITHUB_REF}"
           if [ "${ref#refs/tags/v}" != "$ref" ]; then
-            TAG="${ref#refs/tags/}"; PREREL=""
+            TAG="${ref#refs/tags/}"; PREREL=""; KIND="正式版本"
           else
-            TAG=latest; PREREL="--prerelease"
+            TAG="v$VERSION"; PREREL="--prerelease"; KIND="main 滚动构建"
           fi
           cat > notes.md <<EOF
-          构建：${GITHUB_SHA} · 触发：${GITHUB_REF_NAME}
+          发现 $TAG · $KIND
 
-          | 平台 | 文件 |
+          - 构建 commit：${GITHUB_SHA}
+          - 触发分支/tag：${GITHUB_REF_NAME}
+
+          | 平台 | 安装包 |
           | --- | --- |
-          | Android (arm64) | faxian.apk |
-          | Windows | faxian-setup.exe |
-          | macOS | faxian.dmg |
+          | Android arm64 | faxian-android-arm64-v$VERSION.apk |
+          | Windows x64 | faxian-windows-setup-v$VERSION.exe |
+          | macOS universal | faxian-macos-universal-v$VERSION.dmg |
 
-          安卓为 release 构建并已 zipalign + apksigner 签名。若未配置 APK_KEYSTORE_BASE64，每次构建签名不同，安装前需先卸载旧版本。
+          安卓为 release 构建，已 zipalign + apksigner 签名。R2 直链名（faxian.apk 等）保持不变，落地页下载不受影响。
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" pub/faxian.apk pub/faxian-setup.exe pub/faxian.dmg --clobber
-            gh release edit "$TAG" --notes-file notes.md
+            gh release upload "$TAG" pub/* --clobber
+            gh release edit "$TAG" --title "发现 $TAG" --notes-file notes.md
           else
-            gh release create "$TAG" pub/faxian.apk pub/faxian-setup.exe pub/faxian.dmg \
-              --title "发现 $TAG" --notes-file notes.md $PREREL
+            gh release create "$TAG" pub/* --title "发现 $TAG" --notes-file notes.md $PREREL
           fi
           echo "=== 发行版内容 ==="
           gh release view "$TAG"

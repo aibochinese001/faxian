@@ -153,7 +153,7 @@ jobs:
           EOF
           node upload.mjs
 
-  # 发行版：push main 或 tag v* 都建 v<版本号> 正式发行版
+  # 发行版：push main 或 tag v* 都建 v<版本号> 正式发行版（不再标预发行）
   release:
     needs: [desktop, android]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')

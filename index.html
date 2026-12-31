@@ -124,6 +124,46 @@ body>footer>button.on>i{transform:none}
 #detail>p{margin:0 0 9px;font-size:14px;line-height:1.65}
 #detail>p>a{text-decoration:underline}
 
+/* ---------- 我的（账号页） ---------- */
+.account{display:flex;flex-direction:column;gap:12px}
+.account .msg{margin:0;padding:10px 13px;border-radius:10px;font-size:13px;border:1px solid var(--border);background:var(--surface)}
+.account .msg.ok{color:var(--success);background:var(--success-soft);border-color:transparent}
+.account .msg.err{color:var(--danger)}
+.auth-card,.profile{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 14px}
+.auth-card h3{margin:0 0 4px;font-size:15px}
+.auth-card .hint{margin:0 0 6px;color:var(--muted);font-size:12.5px;line-height:1.5}
+.auth-seg{margin:0 0 12px}
+.auth-seg>button{flex:1;text-align:center}
+.account label{display:block;margin:12px 0 6px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.account input{
+  width:100%;background:var(--canvas);border:1px solid var(--border);
+  border-radius:10px;padding:10px 12px;font-size:14px
+}
+.account input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px #4493f833;background:var(--surface)}
+.code-row{display:flex;gap:8px}
+.code-row>input{flex:1;min-width:0}
+.code-btn{
+  flex:none;border:1px solid var(--accent);color:var(--accent);background:var(--accent-soft);
+  border-radius:10px;padding:0 14px;font-size:13px;font-weight:600;white-space:nowrap
+}
+.account .primary{
+  width:100%;margin-top:16px;background:var(--accent);color:#fff;font-weight:600;
+  font-size:14.5px;border-radius:10px;padding:11px 16px
+}
+.account button:disabled{opacity:.55;cursor:default}
+.link-btn{display:block;margin:12px auto 0;color:var(--accent);font-size:13px;font-weight:600;padding:4px 8px}
+.profile{display:flex;align-items:center;gap:13px}
+.profile .avatar{
+  flex:none;width:48px;height:48px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  background:var(--accent-soft);color:var(--accent);font-size:20px;font-weight:700
+}
+.profile b{display:block;font-size:15px;overflow-wrap:anywhere}
+.profile p{margin:2px 0 0;color:var(--muted);font-size:12.5px}
+.logout{
+  border:1px solid var(--border);background:var(--surface);color:var(--danger);
+  border-radius:10px;padding:11px 16px;font-weight:600;font-size:14px
+}
+
 /* ---------- 宽屏（桌面窗口 / 平板）居中，避免卡片拉满 ---------- */
 @media (min-width:700px){
   body{padding-top:12px}

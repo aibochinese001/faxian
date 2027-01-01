@@ -4,7 +4,13 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 const API: &str = "https://faxian.yunzhi.dev/api";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const TABS: [(&str, &str, &str); 5] = [("home", "发现", "◎"), ("pick", "精选", "✦"), ("search", "搜索", "⌕"), ("fav", "收藏", "♡"), ("me", "我的", "◉")];
+const TABS: [(&str, &str, &str); 5] = [
+    ("home", "发现", "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><polygon points=\"16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88\"/></svg>"),
+    ("pick", "精选", "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><polygon points=\"12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26\"/></svg>"),
+    ("search", "搜索", "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><line x1=\"21\" y1=\"21\" x2=\"16.65\" y2=\"16.65\"/></svg>"),
+    ("fav", "收藏", "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z\"/></svg>"),
+    ("me", "我的", "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2\"/><circle cx=\"12\" cy=\"7\" r=\"4\"/></svg>"),
+];
 const SORTS: [(&str, &str); 3] = [("up", "飙升"), ("hot", "热门"), ("new", "最新")];
 const CATS: [(&str, &str); 14] = [("", "全部"), ("ai", "AI"), ("web", "Web"), ("dev", "开发工具"), ("mobile", "移动"), ("data", "数据库"), ("sec", "安全"), ("ops", "自托管"), ("edu", "教育"), ("game", "游戏"), ("shop", "电商"), ("fin", "金融"), ("health", "医疗"), ("design", "设计")];
 
@@ -218,18 +224,45 @@ fn page_slice(list: Vec<Repo>, page: u32) -> Vec<Repo> {
     list.into_iter().skip((page - 1) * LOCAL_PAGE_SIZE).take(LOCAL_PAGE_SIZE).collect()
 }
 
+// 项目 logo：用 owner 的 GitHub 头像（组织/个人都有），无 logo 的项目也自然有图
+fn avatar_url(full_name: &str, size: u32) -> String {
+    let owner = full_name.split('/').next().unwrap_or(full_name);
+    format!("https://github.com/{owner}.png?size={size}")
+}
+
+// GitHub 语言官方色（linguist），未知语言灰色
+fn lang_color(lang: &str) -> &'static str {
+    match lang {
+        "Rust" => "#dea584", "TypeScript" => "#3178c6", "JavaScript" => "#f1e05a",
+        "Python" => "#3572A5", "Go" => "#00ADD8", "Java" => "#b07219",
+        "C++" => "#f34b7d", "C" => "#555555", "Swift" => "#F05138",
+        "Kotlin" => "#A97BFF", "Vue" => "#41b883", "Shell" => "#89e051",
+        "HTML" => "#e34c26", "CSS" => "#663399", "PHP" => "#4F5D95",
+        "Ruby" => "#701516", "Dart" => "#00B4AB", "Zig" => "#ec915c",
+        _ => "#8b949e",
+    }
+}
+
 fn cards(list: Vec<Repo>, open: RwSignal<Option<Repo>>) -> impl IntoView {
     list.into_iter()
         .map(|r| {
             let picked = r.clone();
-            let text = r.zh.or(r.description).unwrap_or_else(|| "暂无介绍".into());
+            let text = r.zh.clone().or_else(|| r.description.clone()).unwrap_or_else(|| "暂无介绍".into());
             let up = r.delta.map(|d| format!("  今日 +{d}")).unwrap_or_default();
             let stars = if r.stars > 0 { format!("★ {}{}", r.stars, up) } else { "官方精选".to_string() };
+            let avatar = avatar_url(&r.full_name, 96);
+            let lang = r.language.clone().filter(|l| !l.is_empty()).map(|l| {
+                let dot = format!("background:{}", lang_color(&l));
+                view! { <span class="lang"><i class="lang-dot" style=dot></i>{l}</span> }
+            });
             view! {
                 <div class="card" on:click=move |_| open.set(Some(picked.clone()))>
-                    <b>{r.full_name}</b>
-                    <p>{text}</p>
-                    <small>{stars}</small>
+                    <div class="avatar"><img src={avatar} loading="lazy" alt=""/></div>
+                    <div class="card-body">
+                        <b>{r.full_name.clone()}</b>
+                        <p>{text}</p>
+                        <small>{lang}<span class="stars">{stars}</span></small>
+                    </div>
                 </div>
             }
         })
@@ -305,8 +338,13 @@ fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, aut
             {move || rec_msg.get().map(|(err, text)| view! {
                 <p class="rec-msg" class:err=err class:ok=!err>{text}</p>
             })}
-            <h2>{repo.full_name.clone()}</h2>
-            <p>{repo.description.clone()}</p>
+            <div class="detail-head">
+                <div class="avatar"><img src={avatar_url(&repo.full_name, 160)} loading="lazy" alt=""/></div>
+                <div>
+                    <h2>{repo.full_name.clone()}</h2>
+                    <p>{repo.description.clone()}</p>
+                </div>
+            </div>
             {move || match detail.get() {
                 None => view! { <p>"加载中…"</p> }.into_any(),
                 Some(Err(e)) => view! { <p>{format!("加载失败：{e}")}</p> }.into_any(),
@@ -636,6 +674,7 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg, update: RwSignal<
                                         };
                                         view! {
                                             <div class="rec-row">
+                                                <div class="avatar"><img src={avatar_url(&r.full_name, 64)} loading="lazy" alt=""/></div>
                                                 <span class="rec-name">{r.full_name}</span>
                                                 <span class=cls>{label}</span>
                                             </div>
@@ -926,7 +965,7 @@ fn App() -> impl IntoView {
         }}
         <footer>
             {TABS.into_iter().map(|(key, label, icon)| view! {
-                <button class:on=move || f.tab.get() == key on:click=move |_| {
+                <button data-tab=key class:on=move || f.tab.get() == key on:click=move |_| {
                     open.set(None);
                     if f.tab.get_untracked() != key {
                         f.tab.set(key);
@@ -934,7 +973,7 @@ fn App() -> impl IntoView {
                         notice.set(None);
                         f.reset();
                     }
-                }><i>{icon}</i>{label}</button>
+                }><i inner_html=icon></i>{label}</button>
             }).collect_view()}
         </footer>
         {move || open.get().map(|repo| view! { <Page repo open favs auth tab=f.tab notice /> })}

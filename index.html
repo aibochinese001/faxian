@@ -200,6 +200,63 @@ body>footer>button.on>svg,body>footer>button.on>i{
 #detail>p{margin:0 0 9px;font-size:14px;line-height:1.65}
 #detail>p>a{text-decoration:underline}
 
+/* ---------- 详情页「客户端下载」 ---------- */
+.dl-card{
+  margin:14px 0 4px;padding:12px;border:1px solid var(--border);border-radius:16px;
+  background:linear-gradient(155deg,color-mix(in srgb,var(--surface) 88%,var(--tab-home) 6%),var(--surface) 55%);
+  box-shadow:inset 0 1px 0 color-mix(in srgb,#fff 22%,transparent);
+}
+.dl-head{display:flex;align-items:center;gap:8px;margin:0 2px 10px}
+.dl-head h3{margin:0;font-size:13.5px;font-weight:800;letter-spacing:.02em}
+.dl-pre{
+  font-size:10.5px;font-weight:700;color:var(--tab-pick);
+  background:color-mix(in srgb,var(--tab-pick) 15%,transparent);
+  border:1px solid color-mix(in srgb,var(--tab-pick) 35%,transparent);
+  border-radius:999px;padding:1px 8px;
+}
+.dl-date{margin-left:auto;color:var(--muted);font-size:11.5px;font-family:var(--mono)}
+.dl-asset{
+  --dl-c:var(--muted);
+  display:flex;align-items:center;gap:11px;margin-top:8px;padding:10px 12px;
+  border:1px solid var(--border);border-radius:13px;color:var(--fg);
+  background:color-mix(in srgb,var(--surface) 78%,transparent);
+  backdrop-filter:blur(12px) saturate(1.5);-webkit-backdrop-filter:blur(12px) saturate(1.5);
+  transition:transform .18s cubic-bezier(.34,1.56,.64,1),border-color .2s;
+}
+.dl-asset:first-of-type{margin-top:0}
+.dl-asset:active{transform:scale(.98)}
+.dl-asset[data-platform="android"]{--dl-c:#3ddc84}
+.dl-asset[data-platform="windows"]{--dl-c:#38bdf8}
+.dl-asset[data-platform="macos"],.dl-asset[data-platform="ios"]{--dl-c:#a78bfa}
+.dl-asset[data-platform="linux"]{--dl-c:#f5b544}
+.dl-icon{
+  flex:none;width:38px;height:38px;border-radius:11px;display:grid;place-items:center;
+  color:var(--dl-c);background:color-mix(in srgb,var(--dl-c) 14%,transparent);
+  border:1px solid color-mix(in srgb,var(--dl-c) 30%,transparent);
+}
+.dl-icon svg{width:22px;height:22px;display:block}
+.dl-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.dl-main b{font-size:13.5px;font-weight:700;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.dl-main small{
+  color:var(--muted);font-size:11px;font-family:var(--mono);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.dl-cur{
+  font-size:10px;font-weight:700;color:#fff;border-radius:999px;padding:1px 8px;
+  background:linear-gradient(120deg,var(--dl-c),color-mix(in srgb,var(--dl-c) 55%,var(--tab-me)));
+  box-shadow:0 3px 10px color-mix(in srgb,var(--dl-c) 45%,transparent);
+}
+.dl-size{flex:none;color:var(--muted);font-size:12px;font-family:var(--mono)}
+.dl-go{flex:none;color:var(--dl-c);font-size:16px;font-weight:800}
+.dl-asset.current{
+  border-color:color-mix(in srgb,var(--dl-c) 60%,var(--border));
+  background:linear-gradient(140deg,color-mix(in srgb,var(--dl-c) 13%,var(--surface)),var(--surface) 65%);
+  box-shadow:0 6px 18px color-mix(in srgb,var(--dl-c) 22%,transparent),
+             inset 0 1px 0 color-mix(in srgb,#fff 25%,transparent);
+}
+@media (prefers-reduced-motion:reduce){.dl-asset{transition:none}}
+
+
 /* ---------- 我的（账号页） ---------- */
 .account{display:flex;flex-direction:column;gap:12px}
 .account .msg{margin:0;padding:10px 13px;border-radius:10px;font-size:13px;border:1px solid var(--border);background:var(--surface)}

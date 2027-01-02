@@ -340,6 +340,7 @@ fn platform_meta(platform: &str) -> (&'static str, &'static str) {
 }
 
 fn fmt_size(size: u64) -> String {
+    if size == 0 { return String::new(); }
     if size >= 1024 * 1024 {
         format!("{:.1} MB", size as f64 / 1048576.0)
     } else if size >= 1024 {
@@ -357,34 +358,46 @@ fn release_view(rel: Release) -> impl IntoView {
     let date = rel.published_at.as_deref()
         .map(|d| d.chars().take(10).collect::<String>())
         .unwrap_or_default();
-    let title = if rel.tag.is_empty() { "客户端下载".to_string() }
-        else { format!("客户端下载 · {}", rel.tag) };
+    let main = assets.first().cloned();
+    let rest: Vec<_> = assets.into_iter().skip(1).collect();
     view! {
         <section class="dl-card">
             <div class="dl-head">
-                <h3>{title}</h3>
+                <h3>{if rel.tag.is_empty() { "客户端下载".to_string() } else { format!("客户端下载 · {}", rel.tag) }}</h3>
                 {rel.prerelease.then(|| view! { <span class="dl-pre">"预发行"</span> })}
                 {(!date.is_empty()).then(|| view! { <span class="dl-date">{date}</span> })}
             </div>
-            {assets.into_iter().map(|a| {
+            {main.map(|a| {
                 let (label, icon) = platform_meta(&a.platform);
-                let is_cur = !cur.is_empty() && a.platform == cur;
                 let arch = if a.arch.is_empty() { String::new() } else { format!(" · {}", a.arch) };
+                let size = fmt_size(a.size);
                 view! {
-                    <a class="dl-asset" class:current=is_cur data-platform={a.platform.clone()}
-                        href={a.url.clone()} target="_blank">
+                    <a class="dl-main-btn" data-platform={a.platform.clone()} href={a.url.clone()} target="_blank">
                         <span class="dl-icon" inner_html=icon></span>
-                        <span class="dl-main">
-                            <b>{label}{arch}
-                                {is_cur.then(|| view! { <span class="dl-cur">"当前平台"</span> })}
-                            </b>
+                        <span class="dl-main-text">
+                            <b>{format!("下载 {label}{arch} 版")}</b>
                             <small>{a.name.clone()}</small>
                         </span>
-                        <span class="dl-size">{fmt_size(a.size)}</span>
+                        {(!size.is_empty()).then(|| view! { <span class="dl-size">{size}</span> })}
                         <span class="dl-go">"↓"</span>
                     </a>
                 }
-            }).collect_view()}
+            })}
+            {(!rest.is_empty()).then(|| view! {
+                <div class="dl-others">
+                    {rest.into_iter().map(|a| {
+                        let (label, icon) = platform_meta(&a.platform);
+                        let arch = if a.arch.is_empty() { String::new() } else { format!(" {}", a.arch) };
+                        view! {
+                            <a class="dl-chip" data-platform={a.platform.clone()} href={a.url.clone()} target="_blank"
+                                title={a.name.clone()}>
+                                <span class="dl-chip-icon" inner_html=icon></span>
+                                {format!("{label}{arch}")}
+                            </a>
+                        }
+                    }).collect_view()}
+                </div>
+            })}
         </section>
     }
 }

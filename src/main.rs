@@ -38,10 +38,47 @@ struct Issue {
 
 #[derive(Clone, Deserialize)]
 struct Detail {
+    #[serde(default)]
     zh: Option<String>,
+    #[serde(default)]
     readme: Option<String>,
+    #[serde(default)]
     readme_url: Option<String>,
+    #[serde(default)]
     issues: Vec<Issue>,
+    #[serde(default)]
+    release: Option<Release>,
+}
+
+// 详情页「客户端下载」：后端识别的最新 Release 及其安装包资产
+#[derive(Clone, Deserialize)]
+struct Release {
+    #[serde(default)]
+    tag: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<ReleaseAsset>,
+}
+
+#[derive(Clone, Deserialize)]
+struct ReleaseAsset {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    platform: String, // android/ios/windows/macos/linux/other
+    #[serde(default)]
+    arch: String, // arm64/x64/arm/universal/""
 }
 
 async fn get<T: DeserializeOwned>(url: String) -> Result<T, String> {
@@ -269,6 +306,89 @@ fn cards(list: Vec<Repo>, open: RwSignal<Option<Repo>>) -> impl IntoView {
         .collect_view()
 }
 
+
+// 平台名 + 简笔 SVG 图标（stroke=currentColor，颜色由 CSS 按 data-platform 给）
+fn platform_meta(platform: &str) -> (&'static str, &'static str) {
+    match platform {
+        "android" => ("Android", concat!(
+            "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">",
+            "<path d=\"M8 3.5 9.6 6M16 3.5 14.4 6\"/><path d=\"M5.5 10.5a6.5 6.5 0 0 1 13 0Z\"/>",
+            "<path d=\"M5.5 12.5v5a1.8 1.8 0 0 0 1.8 1.8h9.4a1.8 1.8 0 0 0 1.8-1.8v-5\"/>",
+            "<circle cx=\"9.4\" cy=\"8.6\" r=\".4\" fill=\"currentColor\"/><circle cx=\"14.6\" cy=\"8.6\" r=\".4\" fill=\"currentColor\"/>",
+            "<path d=\"M3 12.5v4M21 12.5v4M9.5 19.3V21M14.5 19.3V21\"/></svg>")),
+        "windows" => ("Windows", concat!(
+            "<svg viewBox=\"0 0 24 24\" fill=\"currentColor\" aria-hidden=\"true\">",
+            "<path d=\"M3.5 5.2 10.8 4.2v7H3.5Z\"/><path d=\"M12.3 4 20.5 2.9v8.3h-8.2Z\"/>",
+            "<path d=\"M3.5 12.8h7.3v7l-7.3-1Z\"/><path d=\"M12.3 12.8h8.2v8.3l-8.2-1.1Z\"/></svg>")),
+        "macos" => ("macOS", concat!(
+            "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">",
+            "<path d=\"M12.2 7.2c.5-1.9 2-3.2 3.9-3.4.1 2-1 3.6-2.6 4.3-.6.3-1.1-.1-1.3-.9Z\"/>",
+            "<path d=\"M12 9.4c-1-1-2.5-1.4-3.8-.9C5.4 9.6 4.3 12.9 5.5 16.1c.8 2.4 2.3 4.4 3.9 4.4 1 0 1.4-.6 2.6-.6s1.6.6 2.6.6c1.6 0 3-2 3.9-4.3.4-1 .6-2 .6-2.9-1.5-.7-2.6-2.1-2.6-3.8 0-.6.2-1.2.5-1.8-.9-.5-2-.6-3-.2-.8.3-1.5.9-2 1.9Z\"/></svg>")),
+        "ios" => ("iOS", concat!(
+            "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">",
+            "<rect x=\"7\" y=\"2.8\" width=\"10\" height=\"18.4\" rx=\"2.6\"/><path d=\"M10.8 5.4h2.4\"/>",
+            "<circle cx=\"12\" cy=\"17.8\" r=\".5\" fill=\"currentColor\"/></svg>")),
+        "linux" => ("Linux", concat!(
+            "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">",
+            "<path d=\"M12 3.2c2.9 0 4.6 2.4 4.6 5.6 0 2 .7 3.6 1.7 5.2.7 1.2 1.2 2.4 1.2 3.6 0 2-2.2 3.2-4.2 3.4l.6 1.8H8.1l.6-1.8c-2-.2-4.2-1.4-4.2-3.4 0-1.2.5-2.4 1.2-3.6 1-1.6 1.7-3.2 1.7-5.2 0-3.2 1.7-5.6 4.6-5.6Z\"/>",
+            "<circle cx=\"9.8\" cy=\"8\" r=\".4\" fill=\"currentColor\"/><circle cx=\"14.2\" cy=\"8\" r=\".4\" fill=\"currentColor\"/>",
+            "<path d=\"m10.6 10.2 1.4 1 1.4-1\"/></svg>")),
+        _ => ("其他", concat!(
+            "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\">",
+            "<path d=\"M12 3.5v10M7.5 9.5 12 14l4.5-4.5\"/><path d=\"M4.5 16.5v2A2.5 2.5 0 0 0 7 21h10a2.5 2.5 0 0 0 2.5-2.5v-2\"/></svg>")),
+    }
+}
+
+fn fmt_size(size: u64) -> String {
+    if size >= 1024 * 1024 {
+        format!("{:.1} MB", size as f64 / 1048576.0)
+    } else if size >= 1024 {
+        format!("{:.0} KB", size as f64 / 1024.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
+// 详情页「客户端下载」区：当前平台资产排第一并高亮
+fn release_view(rel: Release) -> impl IntoView {
+    let cur = current_platform();
+    let mut assets = rel.assets;
+    assets.sort_by_key(|a| if a.platform == cur && !cur.is_empty() { 0 } else { 1 });
+    let date = rel.published_at.as_deref()
+        .map(|d| d.chars().take(10).collect::<String>())
+        .unwrap_or_default();
+    let title = if rel.tag.is_empty() { "客户端下载".to_string() }
+        else { format!("客户端下载 · {}", rel.tag) };
+    view! {
+        <section class="dl-card">
+            <div class="dl-head">
+                <h3>{title}</h3>
+                {rel.prerelease.then(|| view! { <span class="dl-pre">"预发行"</span> })}
+                {(!date.is_empty()).then(|| view! { <span class="dl-date">{date}</span> })}
+            </div>
+            {assets.into_iter().map(|a| {
+                let (label, icon) = platform_meta(&a.platform);
+                let is_cur = !cur.is_empty() && a.platform == cur;
+                let arch = if a.arch.is_empty() { String::new() } else { format!(" · {}", a.arch) };
+                view! {
+                    <a class="dl-asset" class:current=is_cur data-platform={a.platform.clone()}
+                        href={a.url.clone()} target="_blank">
+                        <span class="dl-icon" inner_html=icon></span>
+                        <span class="dl-main">
+                            <b>{label}{arch}
+                                {is_cur.then(|| view! { <span class="dl-cur">"当前平台"</span> })}
+                            </b>
+                            <small>{a.name.clone()}</small>
+                        </span>
+                        <span class="dl-size">{fmt_size(a.size)}</span>
+                        <span class="dl-go">"↓"</span>
+                    </a>
+                }
+            }).collect_view()}
+        </section>
+    }
+}
+
 #[component]
 fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, auth: Auth,
         tab: RwSignal<&'static str>, notice: Msg) -> impl IntoView {
@@ -349,6 +469,7 @@ fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, aut
                 None => view! { <p>"加载中…"</p> }.into_any(),
                 Some(Err(e)) => view! { <p>{format!("加载失败：{e}")}</p> }.into_any(),
                 Some(Ok(d)) => view! {
+                    {d.release.filter(|r| !r.assets.is_empty()).map(release_view)}
                     {d.zh.map(|t| view! { <h3>"中文简介"</h3> <p>{t}</p> })}
                     {d.readme.map(|t| view! { <h3>"中文说明（项目自带）"</h3> <p style="white-space:pre-wrap">{t}</p> })}
                     {d.readme_url.map(|u| view! { <p><a href=u target="_blank">"查看完整中文说明"</a></p> })}
@@ -443,15 +564,22 @@ struct DownloadFile {
     url: String,
 }
 
-// 按当前系统挑安装包直链（R2），识别不了就回落地页
-fn platform_download(files: &[DownloadFile]) -> String {
+// 当前系统平台（与后端 release assets 的 platform 取值一致），识别不了返回 ""
+fn current_platform() -> &'static str {
     let ua = leptos::web_sys::window()
         .and_then(|w| w.navigator().user_agent().ok())
         .unwrap_or_default()
         .to_lowercase();
-    let want = if ua.contains("android") { "android" }
-        else if ua.contains("windows") { "windows" }
-        else if ua.contains("mac") { "macos" } else { "" };
+    if ua.contains("android") { "android" }
+    else if ua.contains("iphone") || ua.contains("ipad") { "ios" }
+    else if ua.contains("windows") { "windows" }
+    else if ua.contains("mac") { "macos" }
+    else if ua.contains("linux") { "linux" } else { "" }
+}
+
+// 按当前系统挑安装包直链（R2），识别不了就回落地页
+fn platform_download(files: &[DownloadFile]) -> String {
+    let want = current_platform();
     files.iter().find(|f| f.platform == want)
         .map(|f| format!("https://faxian.yunzhi.dev{}", f.url))
         .unwrap_or_else(|| "https://faxian.yunzhi.dev/#download".into())

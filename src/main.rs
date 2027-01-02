@@ -30,13 +30,13 @@ struct Repo {
     zh: Option<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Issue {
     title: String,
     html_url: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Detail {
     #[serde(default)]
     zh: Option<String>,
@@ -51,7 +51,7 @@ struct Detail {
 }
 
 // 详情页「客户端下载」：后端识别的最新 Release 及其安装包资产
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Release {
     #[serde(default)]
     tag: String,
@@ -67,7 +67,7 @@ struct Release {
     assets: Vec<ReleaseAsset>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct ReleaseAsset {
     #[serde(default)]
     name: String,
@@ -87,6 +87,63 @@ async fn get<T: DeserializeOwned>(url: String) -> Result<T, String> {
         return Err(format!("服务器返回 {}", res.status()));
     }
     res.json::<T>().await.map_err(|e| e.to_string())
+}
+
+// ---------- 数据缓存（stale-while-revalidate） ----------
+// 先显示缓存（内存优先，其次 LocalStorage），后台照常请求刷新；
+// 过期缓存也先显示兜底（feed 24h / detail 7d 仅作新鲜度参考，不拦截显示），
+// 刷新失败时有缓存就静默保留旧内容，无缓存才报错。
+#[derive(Clone, Serialize, Deserialize)]
+struct FeedCache {
+    ts: f64,
+    items: Vec<Repo>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct DetailCache {
+    ts: f64,
+    detail: Detail,
+}
+
+thread_local! {
+    static FEED_MEM: std::cell::RefCell<std::collections::HashMap<String, FeedCache>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static DETAIL_MEM: std::cell::RefCell<std::collections::HashMap<String, DetailCache>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn now_ms() -> f64 {
+    js_sys::Date::now()
+}
+
+fn feed_cache_get(url: &str) -> Option<FeedCache> {
+    if let Some(c) = FEED_MEM.with(|m| m.borrow().get(url).cloned()) {
+        return Some(c);
+    }
+    let c = LocalStorage::get::<FeedCache>(&format!("feed_cache:{url}")).ok()?;
+    FEED_MEM.with(|m| m.borrow_mut().insert(url.to_string(), c.clone()));
+    Some(c)
+}
+
+fn feed_cache_put(url: &str, items: &[Repo]) {
+    let c = FeedCache { ts: now_ms(), items: items.to_vec() };
+    FEED_MEM.with(|m| m.borrow_mut().insert(url.to_string(), c.clone()));
+    let _ = LocalStorage::set(&format!("feed_cache:{url}"), &c);
+}
+
+fn detail_cache_get(name: &str) -> Option<DetailCache> {
+    if let Some(c) = DETAIL_MEM.with(|m| m.borrow().get(name).cloned()) {
+        return Some(c);
+    }
+    let c = LocalStorage::get::<DetailCache>(&format!("detail_cache:{name}")).ok()?;
+    DETAIL_MEM.with(|m| m.borrow_mut().insert(name.to_string(), c.clone()));
+    Some(c)
+}
+
+fn detail_cache_put(name: &str, detail: &Detail) {
+    let c = DetailCache { ts: now_ms(), detail: detail.clone() };
+    DETAIL_MEM.with(|m| m.borrow_mut().insert(name.to_string(), c.clone()));
+    let _ = LocalStorage::set(&format!("detail_cache:{name}"), &c);
 }
 
 // ---------- 账号 ----------
@@ -409,7 +466,25 @@ fn Page(repo: Repo, open: RwSignal<Option<Repo>>, favs: RwSignal<Vec<Repo>>, aut
     let rec_busy = RwSignal::new(false);
     let rec_done = RwSignal::new(false);
     let url = format!("{API}/detail?repo={}", encode(&repo.full_name));
-    let detail = LocalResource::new(move || get::<Detail>(url.clone()));
+    // 先显示缓存详情，后台刷新；无缓存才显示加载中，刷新失败有缓存则静默
+    let cached_detail = detail_cache_get(&repo.full_name).map(|c| c.detail);
+    let detail = RwSignal::new(cached_detail.clone().map(Ok::<Detail, String>));
+    {
+        let name = repo.full_name.clone();
+        leptos::task::spawn_local(async move {
+            match get::<Detail>(url).await {
+                Ok(d) => {
+                    detail_cache_put(&name, &d);
+                    detail.set(Some(Ok(d)));
+                }
+                Err(e) => {
+                    if cached_detail.is_none() {
+                        detail.set(Some(Err(e)));
+                    }
+                }
+            }
+        });
+    }
     let name = repo.full_name.clone();
     let saved = move || favs.with(|f| f.iter().any(|x| x.full_name == name));
     let item = repo.clone();
@@ -506,54 +581,94 @@ struct Feed {
     loading: RwSignal<bool>,
     has_next: RwSignal<bool>,   // 发现 tab 是否还有下一页（本页满 30 条）
     error: RwSignal<Option<String>>,
-    round: RwSignal<u32>,
+    round: RwSignal<u64>, // 当前界面对应的请求序号，旧结果靠它丢弃
+    seq: RwSignal<u64>,   // 单调递增的请求序号分配器
+    inflight: RwSignal<Option<(String, u64)>>, // 在途请求的 URL+序号，防重复且可接回
 }
 
 const HOME_PAGE_SIZE: usize = 30; // 后端 feed 每页条数
 const LOCAL_PAGE_SIZE: usize = 10; // 精选/搜索/收藏客户端每页条数
 
 impl Feed {
-    // 切换栏目、排序、分类或刷新时从第一页开始
+    // 切换栏目、排序、分类或刷新时从第一页开始；不先清空，靠缓存即时填充避免闪白
     fn reset(self) {
-        self.round.update_untracked(|r| *r += 1);
-        self.items.set(Vec::new());
         self.page.set(1);
-        self.loading.set(false);
-        self.has_next.set(false);
         self.error.set(None);
         self.load(1);
     }
 
-    // 加载指定页并替换列表（发现走后端分页；精选/搜索只在 reset 时拉全量）
+    // SWR 加载指定页：有缓存立刻显示（不转圈），后台请求成功后替换并写缓存；
+    // 无缓存才清空旧栏目列表并显示加载中。快速切 tab 靠 round 丢弃旧结果不串数据。
     fn load(self, target: u32) {
-        if self.loading.get_untracked() {
-            return;
-        }
         let tab = self.tab.get_untracked();
         let query = self.query.get_untracked();
         let url = match tab {
             "home" => format!("{API}/feed?tab={}&cat={}&page={target}", self.sort.get_untracked(), self.cat.get_untracked()),
             "pick" => format!("{API}/feed?tab=pick"),
             "search" if !query.is_empty() => format!("{API}/search?q={}", encode(&query)),
-            _ => return,
-        };
-        let round = self.round.get_untracked();
-        self.page.set(target);
-        self.loading.set(true);
-        self.error.set(None);
-        leptos::task::spawn_local(async move {
-            let result = get::<Vec<Repo>>(url).await;
-            // 期间切换过栏目，丢弃旧结果
-            if self.round.get_untracked() != round {
+            _ => {
+                // 收藏/我的/空搜索不走 feed 请求：作废在途结果，清掉残留列表与加载态
+                self.seq.update_untracked(|r| *r += 1);
+                self.round.set(self.seq.get_untracked());
+                self.items.set(Vec::new());
+                self.loading.set(false);
+                self.has_next.set(false);
                 return;
             }
-            self.loading.set(false);
+        };
+        self.page.set(target);
+        self.error.set(None);
+        let cached = feed_cache_get(&url);
+        let had_cache = cached.is_some();
+        match cached {
+            Some(c) => {
+                self.has_next.set(tab == "home" && c.items.len() >= HOME_PAGE_SIZE);
+                self.items.set(c.items);
+                self.loading.set(false);
+            }
+            None => {
+                self.items.set(Vec::new());
+                self.has_next.set(false);
+                self.loading.set(true);
+            }
+        }
+        // 同一 URL 已在后台请求中：不重复发，把界面序号接回那次请求，
+        // 它回来时照常刷当前界面（切走又切回也不会残留上一栏目）
+        if let Some((u, seq)) = self.inflight.get_untracked() {
+            if u == url {
+                self.round.set(seq);
+                return;
+            }
+        }
+        self.seq.update_untracked(|r| *r += 1);
+        let round = self.seq.get_untracked();
+        self.round.set(round);
+        self.inflight.set(Some((url.clone(), round)));
+        leptos::task::spawn_local(async move {
+            let result = get::<Vec<Repo>>(url.clone()).await;
+            if matches!(self.inflight.get_untracked(), Some((u, seq)) if u == url && seq == round) {
+                self.inflight.set(None);
+            }
+            // 期间切换过栏目/页码：结果仍写缓存（数据本身有效），但不刷当前界面
+            let current = self.round.get_untracked() == round;
             match result {
                 Ok(list) => {
-                    self.has_next.set(tab == "home" && list.len() >= HOME_PAGE_SIZE);
-                    self.items.set(list);
+                    feed_cache_put(&url, &list);
+                    if current {
+                        self.loading.set(false);
+                        self.has_next.set(tab == "home" && list.len() >= HOME_PAGE_SIZE);
+                        self.items.set(list);
+                    }
                 }
-                Err(e) => self.error.set(Some(e)),
+                Err(e) => {
+                    if current {
+                        self.loading.set(false);
+                        // 有缓存内容在显示时静默保留，无缓存才报错
+                        if !had_cache {
+                            self.error.set(Some(e));
+                        }
+                    }
+                }
             }
         });
     }
@@ -989,6 +1104,8 @@ fn App() -> impl IntoView {
         has_next: RwSignal::new(false),
         error: RwSignal::new(None),
         round: RwSignal::new(0),
+        seq: RwSignal::new(0),
+        inflight: RwSignal::new(None),
     };
     let local_page = RwSignal::new(1u32); // 精选/搜索/收藏的客户端页码
     let notice: Msg = RwSignal::new(None); // 详情页带到账号页的提示（如未登录推荐）

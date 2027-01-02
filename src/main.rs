@@ -432,14 +432,36 @@ type Msg = RwSignal<Option<(bool, String)>>; // (是否错误, 文案)
 #[derive(Deserialize)]
 struct Downloads {
     #[serde(default)]
-    version: Option<String>, // 线上最新版本号，只用这个字段
+    version: Option<String>,
+    #[serde(default)]
+    files: Vec<DownloadFile>,
+}
+
+#[derive(Deserialize)]
+struct DownloadFile {
+    platform: String,
+    url: String,
+}
+
+// 按当前系统挑安装包直链（R2），识别不了就回落地页
+fn platform_download(files: &[DownloadFile]) -> String {
+    let ua = leptos::web_sys::window()
+        .and_then(|w| w.navigator().user_agent().ok())
+        .unwrap_or_default()
+        .to_lowercase();
+    let want = if ua.contains("android") { "android" }
+        else if ua.contains("windows") { "windows" }
+        else if ua.contains("mac") { "macos" } else { "" };
+    files.iter().find(|f| f.platform == want)
+        .map(|f| format!("https://faxian.yunzhi.dev{}", f.url))
+        .unwrap_or_else(|| "https://faxian.yunzhi.dev/#download".into())
 }
 
 #[derive(Clone, PartialEq)]
 enum UpdateState {
     Checking,
     Latest,
-    Available(String), // 新版本号（不带 v 前缀）
+    Available(String, String), // 新版本号（不带 v 前缀）+ 本平台安装包直链
     Failed,
 }
 
@@ -476,7 +498,8 @@ fn check_update(update: RwSignal<UpdateState>, notice: Option<Msg>) {
                                     format!("发现新版本 v{latest}，可在「我的」下载更新"))));
                             }
                         }
-                        update.set(UpdateState::Available(latest));
+                        let dl = platform_download(&d.files);
+                        update.set(UpdateState::Available(latest, dl));
                     } else {
                         update.set(UpdateState::Latest);
                     }
@@ -792,7 +815,7 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg, update: RwSignal<
                         {move || match update.get() {
                             UpdateState::Checking => "检测中…".to_string(),
                             UpdateState::Latest => "已是最新版本".to_string(),
-                            UpdateState::Available(v) => format!("发现新版本 v{v}"),
+                            UpdateState::Available(v, _) => format!("发现新版本 v{v}"),
                             UpdateState::Failed => "检测失败".to_string(),
                         }}
                     </p>
@@ -800,10 +823,13 @@ fn Account(auth: Auth, favs: RwSignal<Vec<Repo>>, notice: Msg, update: RwSignal<
                         prop:disabled={move || update.get() == UpdateState::Checking}
                         on:click=move |_| check_update(update, None)>"检查更新"</button>
                 </div>
-                {move || matches!(update.get(), UpdateState::Available(_)).then(|| view! {
-                    <a class="primary" href="https://faxian.yunzhi.dev/#download" target="_blank"
-                        style="display:block;text-align:center;text-decoration:none;box-sizing:border-box">"下载新版本"</a>
-                })}
+                {move || match update.get() {
+                    UpdateState::Available(_, dl) => view! {
+                        <a class="primary" href={dl} target="_blank"
+                            style="display:block;text-align:center;text-decoration:none;box-sizing:border-box">"下载新版本"</a>
+                    }.into_any(),
+                    _ => view! { <span></span> }.into_any(),
+                }}
             </div>
         </div>
     }
